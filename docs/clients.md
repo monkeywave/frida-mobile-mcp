@@ -15,6 +15,7 @@ The server entry is the same for every client: run `npx -y frida-mobile-mcp` and
 - [Windsurf](#windsurf)
 - [Codex](#codex)
 - [HTTP mode](#http-mode)
+- [Non-rooted Android](#non-rooted-android)
 - [Remote frida-server](#remote-frida-server)
 - [Version matching](#version-matching)
 - [Running next to other MCP servers](#running-next-to-other-mcp-servers)
@@ -59,7 +60,7 @@ Options:
 - Node.js >= 22.12
 - the frida native binding loads
 - `adb` is on `PATH` and lists devices
-- Frida devices, and whether frida-server is reachable on each USB device, with hints when the frida-server version does not match the bundled frida-node
+- Frida devices, and whether frida-server is reachable on each USB device (access `full` or `jailed`; for a jailed Android device also whether the gadget file is present), with hints when the frida-server version does not match the bundled frida-node
 - bridge bundles are present
 - `fritap` on `PATH` (optional)
 - the config file at `~/.config/frida-mobile-mcp/config.json`
@@ -311,6 +312,36 @@ A client that disappears without `DELETE` leaves its session behind. The server 
   FRIDA_MCP_HTTP_TOKEN=<token> frida-mobile-mcp --transport http --port 3000 --allowed-hosts mcp.example.com
   ```
 - The server has the same powers as any Frida session on the connected device. Treat the token like a credential.
+
+## Non-rooted Android
+
+When no compatible frida-server is reachable on a USB-connected Android device, Frida falls back to injecting a frida-gadget into the app over adb and JDWP. frida-node does this itself; the usual tools (`attach_process`, `spawn_process`, `hook_method`, ...) need no extra option. Spawning worked before; attaching to a running app needs Frida >= 17.27 ([release notes](https://frida.re/news/2026/11/17/frida-17-27-0-released/)).
+
+Requirements:
+
+- The app is debuggable (`android:debuggable="true"`, for example a debug build). `get_app_info` reports `debuggable`.
+- USB debugging is authorized (`adb devices` shows `device`).
+- The frida-gadget for the app's ABI is on the host. Frida does not download it, and neither does this server.
+
+For an arm64 device:
+
+```bash
+mkdir -p ~/.cache/frida
+curl -L -o ~/.cache/frida/gadget-android-arm64.so.xz \
+  https://github.com/frida/frida/releases/download/17.32.3/frida-gadget-17.32.3-android-arm64.so.xz
+xz -d ~/.cache/frida/gadget-android-arm64.so.xz
+```
+
+Use the version that `frida-mobile-mcp doctor` prints for frida-node. Frida always looks for the file name `gadget-android-arm64.so`, so for an `arm`, `x86` or `x86_64` app download that asset and save it under the same name. With `XDG_CACHE_HOME` set the directory is `$XDG_CACHE_HOME/frida`; on Windows the `GADGET_MISSING` error names the path.
+
+`frida-mobile-mcp doctor`, `get_device_info` and `get_status` show the mode: `access` is `full` with frida-server and `jailed` without. `jailed` also appears on a rooted device whose frida-server is stopped or incompatible.
+
+Limits without frida-server:
+
+- No system processes or non-debuggable apps (`APP_NOT_DEBUGGABLE`).
+- `kill_process`, spawn gating and `inject_library` fail with `FRIDA_SERVER_NOT_RUNNING`. Stop an app with `adb shell am force-stop <package>`.
+- Spawning runs `am set-debug-app -w --persistent <package>` and Frida does not undo it. If the app waits for a debugger on later launches, run `adb shell am clear-debug-app`.
+- Spawning a non-debuggable app may end in `FRIDA_TIMEOUT` instead of a clear error, so check `debuggable` first.
 
 ## Remote frida-server
 

@@ -54,6 +54,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
   adb shell "su -c '/data/local/tmp/frida-server &'"
   ```
 
+- Android without root: no frida-server needed for **debuggable** apps, only `adb` and a frida-gadget file on the host. See [Non-rooted Android](docs/clients.md#non-rooted-android).
 - iOS: a jailbroken device with the matching Frida package from the Frida Cydia/Sileo repository. Non-jailbroken devices need the app repackaged with the Frida Gadget and re-signed with a provisioning profile valid for the device; the server then attaches to the gadget-enabled process like any other.
 - Optional: `pip install friTap` for `capture_tls` (otherwise the pinned agent is downloaded on first use), and network access for `npx -y @mobilenext/mobile-mcp@latest` on first `mobile_action`.
 
@@ -113,7 +114,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
 |------|-------------|
 | `list_devices` | Local, USB and remote Frida devices (frida-ls-devices). |
 | `select_device` | Select the active device by ID, type or remote host. |
-| `get_device_info` | OS version, architecture and system parameters. |
+| `get_device_info` | OS version, architecture and access mode (`full`, or `jailed` when no frida-server is reachable). |
 | `list_processes` | Running processes (frida-ps). |
 | `list_applications` | Installed and running applications. |
 | `get_frontmost_application` | Foreground application. |
@@ -136,7 +137,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
 | `list_threads` | Threads with id, name, state, current pc as `module+0xoffset`; optional 8-frame backtraces. |
 | `hook_function` | Low-level `Interceptor` hook on a `session_id` with optional custom `on_enter`/`on_leave` bodies (custom bodies need `allowCustomScripts`). |
 | `unhook_function` | Remove a hook by ID. Same newest-first rule as `unload_script`: `UNLOAD_ORDER_UNSAFE` if newer Java-bridge scripts are loaded, `cascade: true` unloads them first. |
-| `frida_server_status` | Android (adb): report frida-server PIDs, device CPU ABI, matching frida release arch, and the GitHub `.xz` asset URL for the installed frida-node version. |
+| `frida_server_status` | Android (adb): report frida-server PIDs, device CPU ABI, matching frida release arch, and the GitHub `.xz` asset URLs (frida-server and gadget) for the installed frida-node version. |
 | `frida_server_install` | Android (adb): push a local (decompressed) frida-server binary to the device and `chmod 755` it. |
 | `frida_server_start` | Android (adb): start frida-server daemonized (optionally via `su`) with a custom listen address/port and binary name — a non-default port/name evades `:27042`/`frida-server` scans. Enforces `allowedDevices`. |
 | `frida_server_stop` | Android (adb): signal the matching frida-server process to stop (`pkill`, optionally via `su`). |
@@ -279,6 +280,7 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 ## Troubleshooting
 
 - **Version mismatch** (`unable to connect to remote frida-server`, protocol/"unexpected message" errors, timeouts while `adb devices` works): frida-server on the device must be 17.x matching frida-node. Run `frida-mobile-mcp doctor`, then push the matching release (see Requirements).
+- **`GADGET_MISSING` / `APP_NOT_DEBUGGABLE` / `FRIDA_SERVER_NOT_RUNNING`**: no compatible frida-server is reachable. On a rooted device start it; on a non-rooted one see [Non-rooted Android](docs/clients.md#non-rooted-android).
 - **"Timeout was reached" / app killed after spawn**: Android kills a spawned app that stays suspended for more than ~10 s (Frida >= 17.6 cannot disable the launch timeout). `explore_app` resumes before class enumeration for this reason; with `spawn_process`, call `resume_process` promptly. If spawning is slow, launch the app first and attach (`spawn: false` / `attach_process`).
 - **No Java messages right after hooking**: Java hooks install inside `Java.perform`, which runs once the ART VM is up. Poll `get_messages` again after a few seconds. "Java is not available" means a native-only process; use `hook_function`, `enumerate_exports` or `analyze_native_function`.
 - **`Frida java bridge bundle not found`**: run `npm run build:bridges` (part of `npm run build` and `pretest`) or point `FRIDA_MCP_BRIDGES_DIR` at a directory with `java.js`/`objc.js`.

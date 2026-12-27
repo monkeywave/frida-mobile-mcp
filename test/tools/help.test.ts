@@ -63,6 +63,14 @@ describe('frida_help tool', () => {
     }
   });
 
+  it('advanced topic explains non-rooted Android', () => {
+    expect(helpFileContent).toContain('## Non-rooted Android (no frida-server)');
+    expect(helpFileContent).toContain('gadget-android-arm64.so');
+    for (const code of ['GADGET_MISSING', 'APP_NOT_DEBUGGABLE', 'FRIDA_SERVER_NOT_RUNNING']) {
+      expect(helpFileContent).toContain(code);
+    }
+  });
+
   it('defines the evasion topic covering all four anti-RASP layers', () => {
     expect(helpFileContent).toContain('  evasion:');
     expect(helpFileContent).toContain('anti_frida_evasion');

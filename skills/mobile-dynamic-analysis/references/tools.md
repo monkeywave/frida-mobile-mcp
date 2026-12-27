@@ -79,6 +79,21 @@ When a tool targets an app that is not running, it is spawned and resumed
 *before* the attach (Android kills apps not resumed within ~10 s of a spawn).
 Explicit spawn-suspended paths keep spawn -> attach -> load -> resume.
 
+### Non-rooted Android (no frida-server, attach needs Frida >= 17.27)
+
+`get_device_info` shows `access: "jailed"` when no compatible frida-server is
+reachable. Attach and spawn still work for **debuggable** apps: Frida injects a
+frida-gadget over adb/JDWP. Check `debuggable` with `get_app_info` first.
+
+- `GADGET_MISSING`: the user must download the gadget (`gadgetAssetUrl` from
+  `frida_server_status`) and save it at the path in the error, by default
+  `~/.cache/frida/gadget-android-arm64.so` (same name for every ABI).
+- `APP_NOT_DEBUGGABLE`: use a debug build or a rooted device with frida-server.
+- `FRIDA_SERVER_NOT_RUNNING`: the operation needs frida-server (`kill_process`,
+  spawn gating, `inject_library`).
+- Prefer attach over spawn; spawn leaves `am set-debug-app` set (undo with
+  `adb shell am clear-debug-app`).
+
 ### trace_coverage engines
 
 `trace_coverage` takes `engine: 'hooks' | 'stalker'` (default `'hooks'`).

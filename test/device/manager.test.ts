@@ -259,3 +259,14 @@ describe('lost devices', () => {
     expect(usb.querySystemParameters).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('deviceToDetailedInfo access mode', () => {
+  it.each(['full', 'jailed'])('reports access %s', async (access) => {
+    const device = makeDevice({ querySystemParameters: vi.fn().mockResolvedValue({ platform: 'linux', os: { id: 'android' }, access }) });
+    expect(await deviceToDetailedInfo(device as any)).toMatchObject({ access });
+  });
+
+  it('omits access when frida does not report it', async () => {
+    expect(await deviceToDetailedInfo(makeDevice() as any)).not.toHaveProperty('access');
+  });
+});

@@ -125,6 +125,8 @@ describe('fridaServerStatus', () => {
     expect(status.pids).toEqual([4321]);
     expect(status.deviceAbi).toBe('arm64-v8a');
     expect(status.fridaArch).toBe('arm64');
+    expect(status.suggestedAssetUrl).toMatch(/frida-server-17\.[\d.]+-android-arm64\.xz$/);
+    expect(status.gadgetAssetUrl).toMatch(/frida-gadget-17\.[\d.]+-android-arm64\.so\.xz$/);
     // The pgrep must use the self-excluding pattern, not the bare name.
     expect(calls.some((c) => c.includes('pgrep -f [f]rida-server'))).toBe(true);
   });

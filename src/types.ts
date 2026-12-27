@@ -306,6 +306,8 @@ export interface DeviceInfo {
   platform?: string;
   os?: string;
   arch?: string;
+  /** Frida's access mode. 'jailed' on Android: no compatible frida-server reachable, debuggable apps only. */
+  access?: 'full' | 'jailed';
 }
 
 /** Platforms a remote device can be declared as (`FRIDA_MCP_REMOTE_PLATFORM`). */

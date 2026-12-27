@@ -16,6 +16,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { toolOutputSchema } from '../../helpers/output-schema.js';
 import { buildResult, formatToolResponse } from '../../helpers/result-builder.js';
 import { FridaMcpError, wrapFridaError } from '../../helpers/errors.js';
+import { fridaGadgetAssetUrl } from '../../helpers/jailed-android.js';
 import { responseFormatSchema } from '../../constants.js';
 import { getState } from '../../state.js';
 import { readFridaNodeVersion } from '../../cli/doctor.js';
@@ -163,6 +164,8 @@ export interface ServerStatus {
   fridaArch: string | null;
   fridaNodeVersion: string | null;
   suggestedAssetUrl: string | null;
+  /** Gadget for instrumenting debuggable apps on a device that cannot run frida-server. */
+  gadgetAssetUrl: string | null;
 }
 
 export async function fridaServerStatus(
@@ -175,6 +178,8 @@ export async function fridaServerStatus(
   const fridaNodeVersion = readFridaNodeVersion();
   const suggestedAssetUrl =
     fridaArch && fridaNodeVersion ? fridaServerAssetUrl(fridaNodeVersion, fridaArch) : null;
+  const gadgetAssetUrl =
+    fridaArch && fridaNodeVersion ? fridaGadgetAssetUrl(fridaNodeVersion, fridaArch) : null;
   return {
     running: pids.length > 0,
     pids,
@@ -184,6 +189,7 @@ export async function fridaServerStatus(
     fridaArch,
     fridaNodeVersion,
     suggestedAssetUrl,
+    gadgetAssetUrl,
   };
 }
 
@@ -223,7 +229,7 @@ export async function resolveSuStyle(ctx: ServerOpContext, useSu: boolean): Prom
   if (!useSu) return undefined;
   const style = await detectSuStyle(ctx);
   if (!style) {
-    throw new FridaMcpError('FRIDA_ERROR', `adb device "${ctx.serial}" does not appear to be rooted: adbd is not root, Magisk \`su -c\` is unavailable, and legacy \`su 0\` failed. On userdebug/emulator images run \`adb root\` first, or root the device (e.g. Magisk).`);
+    throw new FridaMcpError('FRIDA_ERROR', `adb device "${ctx.serial}" does not appear to be rooted: adbd is not root, Magisk \`su -c\` is unavailable, and legacy \`su 0\` failed. On userdebug/emulator images run \`adb root\` first, or root the device (e.g. Magisk). Debuggable apps can be instrumented without root or frida-server: attach to them directly (frida_help topic "advanced").`);
   }
   return style;
 }
@@ -288,7 +294,7 @@ export function registerFridaServerTools(server: McpServer, deps: AdbExecDeps = 
     'frida_server_status',
     {
       title: 'frida-server Status',
-      description: 'Report whether frida-server is running on an Android device (via adb): its PIDs, the device CPU ABI, the matching frida release arch, and the exact GitHub .xz asset URL to download for the installed frida-node version.',
+      description: 'Report whether frida-server is running on an Android device (via adb): its PIDs, the device CPU ABI, the matching frida release arch, and the exact GitHub .xz asset URLs (frida-server, and the gadget used for debuggable apps on non-rooted devices) for the installed frida-node version.',
       inputSchema: z.object({
         device: deviceParam,
         process_name: z.string().default(DEFAULT_PROCESS_NAME).describe('frida-server process name to look for.'),
@@ -303,7 +309,10 @@ export function registerFridaServerTools(server: McpServer, deps: AdbExecDeps = 
         const status = await fridaServerStatus(await context(device), { processName: process_name, port });
         return formatToolResponse(buildResult({ status }, status.running
           ? [{ tool: 'explore_app', reason: 'frida-server is up; start analysing an app' }]
-          : [{ tool: 'frida_server_start', reason: 'Start frida-server on the device' }]), response_format);
+          : [
+              { tool: 'frida_server_start', reason: 'Start frida-server on the device' },
+              { tool: 'attach_process', reason: 'Not rooted: debuggable apps work without frida-server once the gadget (gadgetAssetUrl) is on this host' },
+            ]), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(err).toErrorResponse(), response_format);
       }

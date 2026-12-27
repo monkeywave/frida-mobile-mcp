@@ -325,7 +325,7 @@ These tools provide fine-grained control when the high-level tools don't fit you
 ## Device Management
 - \`list_devices\` — Enumerate all Frida-visible devices (frida-ls-devices equivalent)
 - \`select_device\` — Explicitly select the active device by ID, type, or remote host
-- \`get_device_info\` — Get detailed system parameters (OS, arch, version)
+- \`get_device_info\` — Get detailed system parameters (OS, arch, version, access mode full/jailed)
 
 ## Process Management
 - \`list_processes\` — List running processes (frida-ps equivalent)
@@ -367,6 +367,17 @@ These tools provide fine-grained control when the high-level tools don't fit you
 - \`frida_server_install\` — Push a local (decompressed) frida-server binary and chmod it (adb push + chmod 755)
 - \`frida_server_start\` — Start it daemonized with a custom listen address/port and binary name (non-default port evades :27042 scans); respects allowedDevices
 - \`frida_server_stop\` — Signal the matching process to stop (pkill, optionally via su)
+
+## Non-rooted Android (no frida-server)
+\`get_device_info\` reports \`access: "jailed"\` when no compatible frida-server is reachable. Frida then injects a
+frida-gadget over adb/JDWP, so attach and spawn still work, but only for **debuggable** apps.
+- Put the gadget on this host as \`~/.cache/frida/gadget-android-arm64.so\` (\`$XDG_CACHE_HOME/frida/\` if set). Nothing is
+  downloaded automatically: \`frida_server_status\` returns \`gadgetAssetUrl\` for the device ABI, and \`GADGET_MISSING\` names the
+  exact path. The file name stays the same for every ABI, the content must match the app's ABI.
+- Prefer attaching to a running app. Spawning runs \`am set-debug-app -w --persistent\`, which stays set: if the app later
+  waits for a debugger, run \`adb shell am clear-debug-app\`.
+- Not available: system processes, \`kill_process\`, spawn gating, \`inject_library\` (\`FRIDA_SERVER_NOT_RUNNING\`).
+- \`APP_NOT_DEBUGGABLE\`: use a debug build, or a rooted device/emulator with frida-server.
 
 ## Raw adb (Android)
 - \`adb_shell\` — Run an arbitrary device shell command (DISABLED unless allowAdbShell is set; arbitrary execution)

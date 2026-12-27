@@ -111,6 +111,7 @@ export async function deviceToDetailedInfo(device: frida.Device, remotePlatform?
     info.platform = params.platform as string | undefined;
     info.os = params.os ? JSON.stringify(params.os) : undefined;
     info.arch = params.arch as string | undefined;
+    if (params.access) info.access = params.access;
   } catch {
     // System params not available for all device types
   }

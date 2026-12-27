@@ -6,16 +6,17 @@
  * writes to stdout; everything else returns data.
  */
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { areBridgesBuilt } from '../agent/bridges.js';
 import { loadConfig } from '../config.js';
 import { exec, parseAdbDevices, which, type AdbDevice, type ExecResult } from '../helpers/adb.js';
+import { defaultGadgetPath, fridaArchToAssetArch, gadgetInstallHint, isJailedAndroid } from '../helpers/jailed-android.js';
+import { readFridaNodeVersion } from '../helpers/version.js';
 
 // Re-exported so existing importers of these from `./doctor.js` keep working; the single
-// implementation now lives in `src/helpers/adb.ts`.
-export { exec, parseAdbDevices, which };
+// implementation now lives in `src/helpers/adb.ts` (`readFridaNodeVersion`: `src/helpers/version.ts`).
+export { exec, parseAdbDevices, which, readFridaNodeVersion };
 export type { AdbDevice, ExecResult };
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,9 @@ export interface DoctorDeps {
   configExists: (p: string) => boolean;
   loadConfig: () => DoctorConfigSummary;
   timeoutMs: number;
+  /** Host path Frida loads the Android gadget from; null when it cannot be determined. */
+  gadgetPath: string | null;
+  gadgetExists: (p: string) => boolean;
 }
 
 /** Minimal structural view of a frida device; `typeof import('frida')` satisfies it. */
@@ -63,6 +67,8 @@ export interface DoctorDevice {
 export interface DoctorSystemParameters {
   os: { id: string; version?: string };
   arch: string;
+  /** 'jailed' on Android means no compatible frida-server is reachable. */
+  access?: string;
 }
 
 interface DoctorFrida {
@@ -91,23 +97,9 @@ export function defaultDoctorDeps(): DoctorDeps {
     configExists: existsSync,
     loadConfig: summarizeConfig,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    gadgetPath: defaultGadgetPath(),
+    gadgetExists: existsSync,
   };
-}
-
-/**
- * `frida/package.json` is not in the package exports map, so resolve the entry point
- * (`build/src/frida.js`) and walk up to the package root instead.
- */
-export function readFridaNodeVersion(): string | null {
-  try {
-    const require = createRequire(import.meta.url);
-    const entry = require.resolve('frida');
-    const manifestPath = path.join(path.dirname(entry), '..', '..', 'package.json');
-    const manifest = require(manifestPath) as { version?: string };
-    return manifest.version ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function summarizeConfig(): DoctorConfigSummary {
@@ -261,12 +253,26 @@ export async function checkUsbDevice(device: DoctorDevice, deps: DoctorDeps): Pr
   const name = `USB device ${device.id}`;
   try {
     const params = await withTimeout(device.querySystemParameters(), deps.timeoutMs, `${device.id} querySystemParameters`);
+    if (isJailedAndroid(params)) return describeJailedAndroid(name, params, deps);
     const processes = await withTimeout(device.enumerateProcesses(), deps.timeoutMs, `${device.id} enumerateProcesses`);
-    const detail = `${params.os.id} ${params.os.version ?? ''} ${params.arch}, ${processes.length} processes`.replace(/\s+/g, ' ');
+    const detail = `${params.os.id} ${params.os.version ?? ''} ${params.arch}, ${processes.length} processes${params.access ? `, access ${params.access}` : ''}`.replace(/\s+/g, ' ');
     return { name, status: 'ok', detail, required: false };
   } catch (error) {
     return { name, status: 'warn', detail: classifyFridaError(errorMessage(error), deps.fridaNodeVersion()), required: false };
   }
+}
+
+/** Without frida-server only debuggable apps are reachable, and only when the gadget is on this host. */
+function describeJailedAndroid(name: string, params: DoctorSystemParameters, deps: DoctorDeps): CheckResult {
+  const { gadgetPath } = deps;
+  const gadgetFound = gadgetPath !== null && deps.gadgetExists(gadgetPath);
+  const gadget = gadgetFound
+    ? `gadget found at ${gadgetPath}`
+    : `gadget missing: ${gadgetInstallHint(gadgetPath ?? 'the path named in the attach error', fridaArchToAssetArch(params.arch), deps.fridaNodeVersion())}`;
+  const system = `android ${params.os.version ?? ''} ${params.arch}`.replace(/\s+/g, ' ');
+  const detail = `${system}, access jailed: no compatible frida-server reachable. Rooted device: start a matching frida-server. ` +
+    `Non-rooted device: only debuggable apps can be instrumented; ${gadget}`;
+  return { name, status: gadgetFound ? 'ok' : 'warn', detail, required: false };
 }
 
 export function checkBridges(deps: DoctorDeps): CheckResult {

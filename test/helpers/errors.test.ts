@@ -90,6 +90,34 @@ describe('wrapFridaError', () => {
     expect(wrapFridaError(err).code).toBe(expected);
   });
 
+  it('maps a missing gadget to GADGET_MISSING with the exact path and download URL', () => {
+    const gadgetPath = '/Users/a script/.cache/frida/gadget-android-arm64.so';
+    const err = Object.assign(
+      new Error(`Need Gadget to attach on jailed Android; its default location is: ${gadgetPath}`),
+      { code: 'not-supported' },
+    );
+    const wrapped = wrapFridaError(err);
+    expect(wrapped).toMatchObject({ code: 'GADGET_MISSING', category: 'capability', context: { gadget_path: gadgetPath } });
+    expect(wrapped.remediation).toContain(gadgetPath);
+    expect(wrapped.remediation).toMatch(/releases\/download\/17\.[\d.]+\/frida-gadget-17\.[\d.]+-android-arm64\.so\.xz/);
+  });
+
+  it('maps a refused JDWP connection to APP_NOT_DEBUGGABLE', () => {
+    const message = 'Unable to attach to pid 42; only debuggable apps are supported on jailed Android';
+    const wrapped = wrapFridaError(Object.assign(new Error(message), { code: 'not-supported' }));
+    expect(wrapped).toMatchObject({ code: 'APP_NOT_DEBUGGABLE', category: 'capability', message });
+    expect(wrapped.remediation).toContain('android:debuggable');
+  });
+
+  it('maps an unreachable frida-server by code and by message', () => {
+    const byCode = wrapFridaError(Object.assign(new Error('anything'), { code: 'server-not-running' }));
+    const byMessage = wrapFridaError(new Error('Unable to connect to remote frida-server: closed'));
+    for (const wrapped of [byCode, byMessage]) {
+      expect(wrapped).toMatchObject({ code: 'FRIDA_SERVER_NOT_RUNNING', category: 'capability' });
+      expect(wrapped.recoveryActions.map((a) => a.tool)).toContain('frida_server_status');
+    }
+  });
+
   it('falls back to the message for codes it does not map', () => {
     const err = Object.assign(new Error('unable to find process'), { code: 'EPERM' });
     expect(wrapFridaError(err).code).toBe('PROCESS_NOT_FOUND');

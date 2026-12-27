@@ -207,6 +207,45 @@ describe('runDoctorChecks (mocked environment)', () => {
     expect(doctorExitCode(results)).toBe(0);
   });
 
+  describe('Android without a reachable frida-server', () => {
+    const GADGET_PATH = '/cache/frida/gadget-android-arm64.so';
+    const jailedDevice = () => fakeUsbDevice({
+      querySystemParameters: vi.fn().mockResolvedValue({ os: { id: 'android', version: '15' }, arch: 'x64', access: 'jailed' }),
+    });
+    const checkUsb = async (gadgetExists: boolean, gadgetPath: string | null = GADGET_PATH) => {
+      const loadFrida = async () => fakeFrida([jailedDevice()]);
+      const results = await runDoctorChecks(fakeDeps({ loadFrida, gadgetPath, gadgetExists: () => gadgetExists }));
+      expect(doctorExitCode(results)).toBe(0);
+      return findResult(results, 'USB device emulator-5554');
+    };
+
+    it('warns with the gadget path and URL when the gadget is missing', async () => {
+      const usb = await checkUsb(false);
+      expect(usb.status).toBe('warn');
+      expect(usb.detail).toContain('access jailed');
+      expect(usb.detail).toContain(GADGET_PATH);
+      expect(usb.detail).toContain('frida-gadget-17.24.3-android-x86_64.so.xz');
+    });
+
+    it('is ok when the gadget is present', async () => {
+      const usb = await checkUsb(true);
+      expect(usb.status).toBe('ok');
+      expect(usb.detail).toContain(`gadget found at ${GADGET_PATH}`);
+    });
+
+    it('still warns when the gadget path cannot be determined', async () => {
+      expect((await checkUsb(true, null)).status).toBe('warn');
+    });
+  });
+
+  it('reports full access after the process count', async () => {
+    const device = fakeUsbDevice({
+      querySystemParameters: vi.fn().mockResolvedValue({ os: { id: 'android', version: '14' }, arch: 'arm64', access: 'full' }),
+    });
+    const results = await runDoctorChecks(fakeDeps({ loadFrida: async () => fakeFrida([device]) }));
+    expect(findResult(results, 'USB device emulator-5554').detail).toBe('android 14 arm64, 3 processes, access full');
+  });
+
   it('warns when adb is missing and when no USB device is attached', async () => {
     const results = await runDoctorChecks(fakeDeps({ which: async () => null, loadFrida: async () => fakeFrida([]) }));
 
