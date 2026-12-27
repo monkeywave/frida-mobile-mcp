@@ -330,3 +330,27 @@ export async function listRegisteredTools(options: RegisterAllOptions = {}): Pro
     await harness.close();
   }
 }
+
+// --- Message retention probe ----------------------------------------------
+
+/**
+ * Run `emit` and count how often `payload` is appended to an array other than the session's
+ * message buffer (whose entries carry a `seq`), i.e. to a collection local to a tool call.
+ */
+export function countLocalCollections(payload: unknown, emit: () => void): number {
+  const originalPush = Array.prototype.push;
+  let count = 0;
+  // Patched by hand: vi.spyOn records calls with push() itself and would recurse.
+  Array.prototype.push = function (this: unknown[], ...items: any[]) {
+    for (const item of items) {
+      if (item?.payload === payload && item.seq === undefined) count++;
+    }
+    return originalPush.apply(this, items);
+  };
+  try {
+    emit();
+  } finally {
+    Array.prototype.push = originalPush;
+  }
+  return count;
+}

@@ -237,6 +237,70 @@ describe('getOrCreateSession', () => {
       expect(device.spawn).not.toHaveBeenCalled();
     });
 
+    it('does not reuse a session for the same app on another device', async () => {
+      const state = getState();
+      const elsewhere = makeFakeEntry({ target: TARGET, deviceId: 'dev2', device: makeDevice({ id: 'dev2' }) as any });
+      state.addSession(elsewhere);
+
+      const result = await getOrCreateSession(deviceManager, { target: TARGET, device: 'dev1' });
+
+      expect(result.isNew).toBe(true);
+      expect(result.sessionEntry).not.toBe(elsewhere);
+      expect(result.sessionEntry.deviceId).toBe('dev1');
+      expect(deviceManager.resolve).toHaveBeenCalledTimes(1);
+      expect(deviceManager.resolve).toHaveBeenCalledWith({ deviceId: 'dev1' });
+    });
+
+    it('picks the session on the requested device when the app is instrumented on two', async () => {
+      const state = getState();
+      const onFirst = makeFakeEntry({ target: TARGET, deviceId: 'dev1', device: device as any });
+      const onSecond = makeFakeEntry({ target: TARGET, deviceId: 'dev2', device: makeDevice({ id: 'dev2' }) as any });
+      state.addSession(onFirst);
+      state.addSession(onSecond);
+
+      const result = await getOrCreateSession(deviceManager, { target: TARGET, device: 'dev2' });
+
+      expect(result.sessionEntry).toBe(onSecond);
+      expect(result.fridaDevice.id).toBe('dev2');
+    });
+
+    it('reuses a session when device is an alias that resolves to its device, even at the session limit', async () => {
+      const state = getState();
+      const entry = makeFakeEntry({ target: TARGET, deviceId: 'dev1', device: device as any });
+      state.addSession(entry);
+      state.addSession(makeFakeEntry({ target: 'other.app' }));
+
+      const byTarget = await getOrCreateSession(deviceManager, { target: TARGET, device: 'alias-of-dev1' });
+      const byId = await getOrCreateSession(deviceManager, { target: TARGET, sessionId: entry.id, device: 'alias-of-dev1' });
+
+      expect(byTarget.sessionEntry).toBe(entry);
+      expect(byId.sessionEntry).toBe(entry);
+      expect(device.attach).not.toHaveBeenCalled();
+    });
+
+    it('reports SESSION_NOT_FOUND for an unknown session id instead of reusing, attaching or spawning', async () => {
+      getState().addSession(makeFakeEntry({ target: TARGET, device: device as any }));
+
+      await expect(getOrCreateSession(deviceManager, { target: TARGET, sessionId: 'gone' }))
+        .rejects.toMatchObject({ code: 'SESSION_NOT_FOUND', context: { session_id: 'gone' } });
+
+      expect(device.attach).not.toHaveBeenCalled();
+      expect(device.spawn).not.toHaveBeenCalled();
+    });
+
+    it('rejects a session id combined with a different device, reachable or not', async () => {
+      const entry = makeFakeEntry({ target: TARGET, deviceId: 'dev2', device: makeDevice({ id: 'dev2' }) as any });
+      getState().addSession(entry);
+      const options = { target: TARGET, sessionId: entry.id, device: 'dev1' };
+
+      await expect(getOrCreateSession(deviceManager, options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      deviceManager.resolve.mockRejectedValue(new Error('unable to find device'));
+      await expect(getOrCreateSession(deviceManager, options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+
+      const matching = await getOrCreateSession(deviceManager, { ...options, device: 'dev2' });
+      expect(matching.sessionEntry).toBe(entry);
+    });
+
     it('forceSpawn skips target reuse and creates a new session', async () => {
       const state = getState();
       const entry = makeFakeEntry({ target: TARGET, device: device as any });

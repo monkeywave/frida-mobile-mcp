@@ -17,6 +17,7 @@ import {
   type HookEvidence,
   type InterceptorOptions,
 } from '../hook.js';
+import { cascadeLimitations, unloadScriptInOrder } from '../cleanup.js';
 
 /**
  * The hook_function target: `target` as given, or `module+0xoff` from native static
@@ -217,9 +218,11 @@ export function registerAdvancedInterceptTools(server: McpServer): void {
     'unhook_function',
     {
       title: 'Unhook Function',
-      description: 'Remove a specific hook by its hook ID.',
+      description: 'Remove a specific hook by its hook ID (unloads the script that carries it). ' +
+        'Java-bridge scripts must be unloaded newest-first (unloading an older one first can crash the app): if newer Java-bridge scripts are loaded, the call fails with UNLOAD_ORDER_UNSAFE listing them, unless cascade=true, which unloads those newer scripts first and reports them in cascaded_scripts.',
       inputSchema: z.object({
         hook_id: z.string().describe('Hook ID to remove'),
+        cascade: z.boolean().optional().default(false).describe('Also unload the newer Java-bridge scripts that must go first (newest-first) instead of failing with UNLOAD_ORDER_UNSAFE'),
         response_format: responseFormatSchema,
       }),
       outputSchema: toolOutputSchema(),
@@ -230,27 +233,31 @@ export function registerAdvancedInterceptTools(server: McpServer): void {
         openWorldHint: true,
       },
     },
-    async ({ hook_id, response_format }) => {
+    async ({ hook_id, cascade, response_format }) => {
       try {
         const state = getState();
         const hook = state.hooks.get(hook_id);
         if (!hook) throw new FridaMcpError('HOOK_NOT_FOUND', `Hook "${hook_id}" not found.`, [{ tool: 'get_status', reason: 'List active hooks' }]);
 
         const session = state.getSession(hook.sessionId);
-        if (session) {
-          const scriptEntry = session.scripts.get(hook.scriptId);
-          if (scriptEntry) {
-            try { await scriptEntry.script.unload(); } catch {}
-            session.scripts.delete(hook.scriptId);
-          }
-        }
+        const scriptEntry = session?.scripts.get(hook.scriptId);
+        const unloaded = session && scriptEntry
+          ? await unloadScriptInOrder(session, scriptEntry, {
+              cascade,
+              cascadeRetry: { tool: 'unhook_function', args: { hook_id, cascade: true } },
+            })
+          : undefined;
         state.hooks.delete(hook_id);
+        const cascaded = unloaded?.cascaded ?? [];
+        const fritapCaptures = unloaded?.fritapCaptures ?? [];
 
         return formatToolResponse(buildResult({
           hook_id,
           target: hook.target,
           status: 'removed',
-        }, [{ tool: 'get_status', reason: 'Check remaining hooks' }]), response_format);
+          ...(cascaded.length > 0 ? { cascaded_scripts: cascaded } : {}),
+          ...(fritapCaptures.length > 0 ? { fritap_captures: fritapCaptures } : {}),
+        }, [{ tool: 'get_status', reason: 'Check remaining hooks' }], cascadeLimitations(cascaded)), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(err).toErrorResponse(), response_format);
       }

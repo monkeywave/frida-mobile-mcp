@@ -51,7 +51,9 @@ async function killSpawnedQuietly(device: frida.Device, pid: number): Promise<vo
 
 export interface SessionOptions {
   target: string;
+  /** Device to use; a session on any other device is never reused. */
   device?: string;
+  /** Reuse exactly this session; an unknown id is an error, never a fallback to attach/spawn. */
   sessionId?: string;
   /** Always spawn a fresh process and leave it suspended; the caller must resume it. */
   forceSpawn?: boolean;
@@ -102,19 +104,22 @@ export async function getOrCreateSession(
 ): Promise<SessionResolution> {
   const state = getState();
 
-  const existing = findExistingSession(options);
-  if (existing) {
-    state.touchSession(existing.id);
-    const fridaDevice = await deviceForSession(deviceManager, existing);
-    return { sessionEntry: existing, fridaDevice, isNew: false, needsResume: false };
-  }
+  const existing = options.sessionId
+    ? await requireSessionOnDevice(deviceManager, options.sessionId, options.device)
+    : findReusableSession(options, options.device);
+  if (existing) return reuseSession(deviceManager, existing);
+
+  // The requested id may be an alias of the id sessions are stored under, so look again once resolved.
+  const requestedDevice = options.device
+    ? await deviceManager.resolve({ deviceId: options.device })
+    : undefined;
+  const existingOnResolved = requestedDevice && findReusableSession(options, requestedDevice.id);
+  if (existingOnResolved) return reuseSession(deviceManager, existingOnResolved);
 
   // Enforce the limit before touching the device so a rejected request never leaks a process.
   state.ensureSessionCapacity();
 
-  const fridaDevice = options.device
-    ? await deviceManager.resolve({ deviceId: options.device })
-    : state.selectedDevice || await deviceManager.resolve();
+  const fridaDevice = requestedDevice || state.selectedDevice || await deviceManager.resolve();
   state.selectedDevice = fridaDevice;
   state.watchDeviceCrashes(fridaDevice);
 
@@ -137,16 +142,55 @@ export async function getOrCreateSession(
   return { sessionEntry, fridaDevice, isNew: true, needsResume, resumedBeforeAttach };
 }
 
-function findExistingSession(options: SessionOptions): SessionEntry | undefined {
-  const state = getState();
-  if (options.sessionId) {
-    const byId = state.getSession(options.sessionId);
-    if (byId) return byId;
+async function reuseSession(deviceManager: DeviceManager, entry: SessionEntry): Promise<SessionResolution> {
+  getState().touchSession(entry.id);
+  const fridaDevice = await deviceForSession(deviceManager, entry);
+  return { sessionEntry: entry, fridaDevice, isNew: false, needsResume: false };
+}
+
+/** A session for the target (and realm) that may be reused; with `deviceId` only one on that device. */
+function findReusableSession(options: SessionOptions, deviceId: string | undefined): SessionEntry | undefined {
+  if (options.forceSpawn) return undefined;
+  return getState().findSessionByTarget(options.target, options.realm ?? DEFAULT_SESSION_REALM, deviceId);
+}
+
+/** The session with this id, or SESSION_NOT_FOUND. */
+export function requireSession(sessionId: string): SessionEntry {
+  const entry = getState().getSession(sessionId);
+  if (entry) return entry;
+  throw new FridaMcpError(
+    'SESSION_NOT_FOUND',
+    `Session "${sessionId}" not found. It may have ended; omit session_id to select the target or device directly.`,
+    [{ tool: 'get_status', reason: 'List active sessions' }],
+    { session_id: sessionId }
+  );
+}
+
+/** The session with this id; INVALID_ARGUMENT when `device` names a different device. */
+async function requireSessionOnDevice(
+  deviceManager: DeviceManager,
+  sessionId: string,
+  device: string | undefined
+): Promise<SessionEntry> {
+  const entry = requireSession(sessionId);
+  if (!device || await isSameDevice(deviceManager, device, entry.deviceId)) return entry;
+  throw new FridaMcpError(
+    'INVALID_ARGUMENT',
+    `Session "${sessionId}" is on device "${entry.deviceId}", not on "${device}". Omit device, or omit session_id to use the other device.`,
+    [{ tool: 'get_status', reason: 'List active sessions and their devices' }],
+    { session_id: sessionId, session_device: entry.deviceId, requested_device: device }
+  );
+}
+
+/** Whether `requested` (a device id, or an alias the device manager resolves) is the device `deviceId`. */
+async function isSameDevice(deviceManager: DeviceManager, requested: string, deviceId: string): Promise<boolean> {
+  if (requested === deviceId) return true;
+  try {
+    return (await deviceManager.resolve({ deviceId: requested })).id === deviceId;
+  } catch (err) {
+    log('debug', `Device ${requested} could not be resolved: ${String(err)}`);
+    return false;
   }
-  if (!options.forceSpawn) {
-    return state.findSessionByTarget(options.target, options.realm ?? DEFAULT_SESSION_REALM);
-  }
-  return undefined;
 }
 
 /** Return the device the session actually lives on, never a possibly different "selected" device. */

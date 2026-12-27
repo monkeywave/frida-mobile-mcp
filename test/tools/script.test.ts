@@ -5,10 +5,12 @@ import { rateLimiter } from '../../src/helpers/rate-limiter.js';
 import { sha256Hex } from '../../src/helpers/sanitize.js';
 import {
   callJson,
+  countLocalCollections,
   makeMcpHarness,
   makeScriptingSetup,
   TEST_CONFIG,
   TARGET,
+  type FakeAgentScript,
   type McpHarness,
 } from '../helpers/mock-fixtures.js';
 import {
@@ -171,5 +173,48 @@ describe('execute_script provenance', () => {
     expect(parsed.result.script_hash).toBe(sha256Hex(CLASSIC).slice(0, 16));
     const entry = getState().getSession(parsed.result.session_id)!.scripts.get(parsed.result.script_id)!;
     expect(entry.sourceSha256).toBe(parsed.result.source_sha256);
+  });
+});
+
+describe('execute_script message collection and session_id', () => {
+  let client: McpHarness['client'];
+  let close: McpHarness['close'];
+  let scripts: FakeAgentScript[];
+  let device: ReturnType<typeof makeScriptingSetup>['device'];
+
+  beforeAll(async () => {
+    const setup = makeScriptingSetup(() => ({ emitOnLoad: [{ message: { type: 'send', payload: 'initial' } }] }));
+    ({ scripts, device } = setup);
+    ({ client, close } = await makeMcpHarness((server) => registerScriptTool(server, setup.deviceManager)));
+  });
+
+  afterAll(async () => {
+    await close();
+    getState().stopCleanupTimer();
+  });
+
+  beforeEach(() => {
+    initState({ ...TEST_CONFIG, allowCustomScripts: true });
+    rateLimiter.reset();
+    scripts.length = 0;
+  });
+
+  it('stops collecting inline messages after the result; the session buffer keeps receiving them', async () => {
+    const parsed = await callJson(client, 'execute_script', { target: TARGET, source: CLASSIC });
+    expect(parsed.result).toMatchObject({ messages_received: 1, messages: [{ type: 'send', payload: 'initial' }] });
+
+    const late = { late: true };
+    const collected = countLocalCollections(late, () => scripts[0].emit({ type: 'send', payload: late }));
+
+    expect(collected).toBe(0);
+    const entry = getState().getSession(parsed.result.session_id)!.scripts.get(parsed.result.script_id)!;
+    expect(entry.messages.map((m) => m.payload)).toEqual(['initial', late]);
+  });
+
+  it('returns SESSION_NOT_FOUND for an unknown session_id without touching the device', async () => {
+    device.spawn.mockClear();
+    const parsed = await callJson(client, 'execute_script', { target: TARGET, session_id: 'gone', source: CLASSIC });
+    expect(parsed.error.code).toBe('SESSION_NOT_FOUND');
+    expect(device.spawn).not.toHaveBeenCalled();
   });
 });

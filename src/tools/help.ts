@@ -360,7 +360,7 @@ These tools provide fine-grained control when the high-level tools don't fit you
 
 ## Low-level Hooking
 - \`hook_function\` — Install a hook with custom onEnter/onLeave JavaScript handlers (custom bodies need allowCustomScripts)
-- \`unhook_function\` — Remove a specific hook by ID
+- \`unhook_function\` — Remove a specific hook by ID (newest-first for Java hooks; \`cascade: true\` unloads newer Java-bridge scripts first)
 
 ## Device / frida-server (Android, via adb)
 - \`frida_server_status\` — Running PIDs + device ABI + the matching frida-server .xz asset URL to download

@@ -26,7 +26,7 @@ import { buildPreamble } from '../agent/preamble.js';
 import { createAgentScript } from '../agent/script-factory.js';
 import { compileEsmAgent } from '../agent/compiler.js';
 import { detectSourceKind, resolveTimeoutMs, runGuarded } from './script.js';
-import { attachScriptSinks } from '../helpers/script-sink.js';
+import { attachScriptSinks, createInitialMessageCollector } from '../helpers/script-sink.js';
 import { getOrCreateSession } from '../helpers/session-helper.js';
 import { rateLimiter } from '../helpers/rate-limiter.js';
 
@@ -323,7 +323,8 @@ function registerRunSavedScriptTool(server: McpServer, deviceManager: DeviceMana
         });
 
         const scriptId = state.generateId();
-        const messages: Array<Record<string, unknown>> = [];
+        const collector = createInitialMessageCollector();
+        const { messages } = collector;
 
         sessionEntry.scripts.set(scriptId, {
           id: scriptId,
@@ -336,7 +337,7 @@ function registerRunSavedScriptTool(server: McpServer, deviceManager: DeviceMana
         });
 
         attachScriptSinks(script, sessionEntry.id, scriptId, {
-          onEntry: (entry) => messages.push({ type: entry.type, payload: entry.payload }),
+          onEntry: collector.onEntry,
         });
 
         try {
@@ -349,6 +350,8 @@ function registerRunSavedScriptTool(server: McpServer, deviceManager: DeviceMana
         } catch (err) {
           sessionEntry.scripts.delete(scriptId);
           throw err;
+        } finally {
+          collector.stop();
         }
 
         return formatToolResponse(

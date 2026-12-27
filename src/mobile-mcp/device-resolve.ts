@@ -18,9 +18,10 @@ export async function resolveMobileDeviceId(fridaDeviceId: string | undefined): 
   if (cached) return cached;
 
   const name = await adbAvdName(fridaDeviceId);
-  const resolved = name ?? fridaDeviceId;
-  avdNameCache.set(fridaDeviceId, resolved);
-  return resolved;
+  // Never cache a failed lookup: the emulator may simply not be running yet.
+  if (!name) return fridaDeviceId;
+  avdNameCache.set(fridaDeviceId, name);
+  return name;
 }
 
 /** Clear the serial→AVD-name cache (tests; also if emulators are recreated). */

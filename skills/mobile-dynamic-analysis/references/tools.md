@@ -55,6 +55,7 @@ the anti-Frida (RASP) playbook.
   `detach_session`, session expiry, shutdown) does this. `unload_script` on an
   older Java-bridge script fails with `UNLOAD_ORDER_UNSAFE` (lists the newer
   scripts); pass `cascade: true` to unload them first (`cascaded_scripts`).
+  `unhook_function` follows the same rule and takes the same `cascade`.
 - `read_memory` / `write_memory` on unmapped or `0x0` addresses return
   `INVALID_ADDRESS`.
 - Use `response_format: "json"` on any tool when you need the untruncated

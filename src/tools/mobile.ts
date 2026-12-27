@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { getState } from '../state.js';
 import { buildResult, formatToolResponse } from '../helpers/result-builder.js';
 import { MobileMcpUnavailableError, FridaMcpError } from '../helpers/errors.js';
+import { requireSession } from '../helpers/session-helper.js';
 import { responseFormatSchema } from '../constants.js';
 import { log } from '../helpers/logger.js';
 
@@ -91,7 +92,7 @@ export function registerMobileTool(server: McpServer): void {
 
         // Resolve the device so UI actions target the right one when several are attached.
         const fridaDeviceId = session_id
-          ? state.getSession(session_id)?.deviceId
+          ? requireSession(session_id).deviceId
           : state.selectedDevice?.id;
 
         // Try to use mobile-mcp proxy (shared helper resolves + injects the device).

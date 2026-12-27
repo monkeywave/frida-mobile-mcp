@@ -135,7 +135,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
 | `dump_module_memory` | Dump a module base-relative to a host file (under cwd, the temp dir or `~/.config/frida-mobile-mcp/dumps`) for raw import into Ghidra/IDA. |
 | `list_threads` | Threads with id, name, state, current pc as `module+0xoffset`; optional 8-frame backtraces. |
 | `hook_function` | Low-level `Interceptor` hook on a `session_id` with optional custom `on_enter`/`on_leave` bodies (custom bodies need `allowCustomScripts`). |
-| `unhook_function` | Remove a hook by ID. |
+| `unhook_function` | Remove a hook by ID. Same newest-first rule as `unload_script`: `UNLOAD_ORDER_UNSAFE` if newer Java-bridge scripts are loaded, `cascade: true` unloads them first. |
 | `frida_server_status` | Android (adb): report frida-server PIDs, device CPU ABI, matching frida release arch, and the GitHub `.xz` asset URL for the installed frida-node version. |
 | `frida_server_install` | Android (adb): push a local (decompressed) frida-server binary to the device and `chmod 755` it. |
 | `frida_server_start` | Android (adb): start frida-server daemonized (optionally via `su`) with a custom listen address/port and binary name — a non-default port/name evades `:27042`/`frida-server` scans. Enforces `allowedDevices`. |
@@ -266,7 +266,7 @@ Config file `~/.config/frida-mobile-mcp/config.json` (merged over defaults, then
 - `execute_script` and custom `hook_function` handler bodies are refused with `CUSTOM_SCRIPTS_DISABLED` unless `allowCustomScripts` is on; prebuilt scripts and typed hook tools never need it.
 - `write_memory` is refused with `MEMORY_WRITE_DISABLED` unless `memoryWriteEnabled` is on. Prebuilt scripts that write target memory (e.g. `anti_frida_evasion` with `mode=spoof`) and `watch_loads` with `spoof=true` are gated the same way.
 - `inject_library` is refused with `NATIVE_INJECTION_DISABLED` unless `allowNativeInjection` is on — a capability kept separate from `allowCustomScripts` so native code injection can be withheld even when JS agents are permitted.
-- `allowedDevices` restricts which device IDs may be used (empty = any).
+- `allowedDevices` restricts which device IDs may be used (empty = any). It also applies to `mobile_action`, including an explicit `params.device` (an allowed emulator may be given by its AVD name).
 - Rate limits per minute for script loads, memory reads/scans and attach/spawn (`RATE_LIMIT_EXCEEDED`, retryable); `maxSessions` and `sessionTimeoutMinutes` cap concurrent and idle sessions.
 - Every tool call is appended to the JSONL audit log at `auditLogPath` with its `evidence_id`.
 - Every tool result (including memory dumps' metadata, read memory and found secrets) is persisted under the evidence path (`evidence.path`, default `~/.config/frida-mobile-mcp/evidence`) with mode 0600; opt out with `FRIDA_MCP_EVIDENCE=0`.

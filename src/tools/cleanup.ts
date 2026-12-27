@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { toolOutputSchema } from '../helpers/output-schema.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { getState, newerJavaBridgeScripts, unloadScriptsNewestFirst } from '../state.js';
-import type { ScriptEntry, SessionEntry } from '../types.js';
+import type { RecoveryAction, ScriptEntry, SessionEntry } from '../types.js';
 import { buildResult, formatToolResponse } from '../helpers/result-builder.js';
 import { FridaMcpError, wrapFridaError } from '../helpers/errors.js';
 import { responseFormatSchema } from '../constants.js';
@@ -143,20 +143,10 @@ function registerUnloadScriptTool(server: McpServer): void {
         const sessionEntry = requireSession(state, session_id);
         const scriptEntry = requireScript(sessionEntry, script_id);
 
-        const newer = newerJavaBridgeScripts(sessionEntry, script_id);
-        if (newer.length > 0 && !cascade) throw unloadOrderUnsafeError(sessionEntry.id, scriptEntry, newer);
-
-        // Newest-first: the newer Java-bridge scripts go before the requested one.
-        const cascaded: CascadedScript[] = [];
-        for (const newerEntry of newer) {
-          cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
-        }
-        const removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
-        state.touchSession(session_id);
-        const fritapCaptures = takeFinalFritapStats(session_id, [script_id, ...cascaded.map((c) => c.script_id)]);
-
-        log('info', `Script ${script_id} (${scriptEntry.name ?? 'unnamed'}) unloaded from session ${session_id}` +
-          (cascaded.length > 0 ? ` after ${cascaded.length} newer Java-bridge script(s)` : ''));
+        const { removed, cascaded, fritapCaptures } = await unloadScriptInOrder(sessionEntry, scriptEntry, {
+          cascade,
+          cascadeRetry: { tool: 'unload_script', args: { session_id, script_id, cascade: true } },
+        });
 
         return formatToolResponse(
           buildResult(
@@ -173,9 +163,7 @@ function registerUnloadScriptTool(server: McpServer): void {
               { tool: 'get_status', reason: 'Verify the remaining scripts on the session' },
               { tool: 'get_messages', args: { session_id }, reason: 'Read messages buffered by the other scripts' },
             ],
-            cascaded.length > 0
-              ? { limitations: [`cascade=true also unloaded ${cascaded.length} newer Java-bridge script(s) (see cascaded_scripts) so the Java bridge teardown stays newest-first; re-create them if still needed.`] }
-              : {}
+            cascadeLimitations(cascaded)
           ),
           response_format
         );
@@ -217,16 +205,65 @@ function endedCaptureResult(sessionId: string, scriptId: string, fritapCaptures:
   );
 }
 
-interface RemovedScriptState {
+export interface RemovedScriptState {
   removed_hooks: number;
   removed_traces: number;
   removed_coverage: number;
   removed_oracles: number;
 }
 
-interface CascadedScript extends RemovedScriptState {
+export interface CascadedScript extends RemovedScriptState {
   script_id: string;
   name: string | null;
+}
+
+export interface OrderedUnloadOptions {
+  /** Unload the newer Java-bridge scripts first instead of failing with UNLOAD_ORDER_UNSAFE. */
+  cascade: boolean;
+  /** The caller's own tool call with cascade=true, suggested when the unload is refused. */
+  cascadeRetry: Pick<RecoveryAction, 'tool' | 'args'>;
+}
+
+export interface OrderedUnloadResult {
+  removed: RemovedScriptState;
+  /** Newer Java-bridge scripts that were unloaded first, newest first. */
+  cascaded: CascadedScript[];
+  /** Final friTap totals of the captures that ended with these scripts. */
+  fritapCaptures: FinalFritapCapture[];
+}
+
+/**
+ * Unload one script while keeping the Java-bridge teardown newest-first: refuses with
+ * UNLOAD_ORDER_UNSAFE while newer Java-bridge scripts are loaded, or unloads those first with
+ * `cascade`. A failed unload is thrown and leaves that script (and its hooks) in the server state.
+ */
+export async function unloadScriptInOrder(
+  sessionEntry: SessionEntry,
+  scriptEntry: ScriptEntry,
+  { cascade, cascadeRetry }: OrderedUnloadOptions,
+): Promise<OrderedUnloadResult> {
+  const state = getState();
+  const newer = newerJavaBridgeScripts(sessionEntry, scriptEntry.id);
+  if (newer.length > 0 && !cascade) throw unloadOrderUnsafeError(sessionEntry.id, scriptEntry, newer, cascadeRetry);
+
+  // Newest-first: the newer Java-bridge scripts go before the requested one.
+  const cascaded: CascadedScript[] = [];
+  for (const newerEntry of newer) {
+    cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
+  }
+  const removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
+  state.touchSession(sessionEntry.id);
+
+  log('info', `Script ${scriptEntry.id} (${scriptEntry.name ?? 'unnamed'}) unloaded from session ${sessionEntry.id}` +
+    (cascaded.length > 0 ? ` after ${cascaded.length} newer Java-bridge script(s)` : ''));
+  const fritapCaptures = takeFinalFritapStats(sessionEntry.id, [scriptEntry.id, ...cascaded.map((c) => c.script_id)]);
+  return { removed, cascaded, fritapCaptures };
+}
+
+/** The `limitations` a result carries when a cascade also unloaded newer scripts. */
+export function cascadeLimitations(cascaded: CascadedScript[]): { limitations?: string[] } {
+  if (cascaded.length === 0) return {};
+  return { limitations: [`cascade=true also unloaded ${cascaded.length} newer Java-bridge script(s) (see cascaded_scripts) so the Java bridge teardown stays newest-first; re-create them if still needed.`] };
 }
 
 /** Unload one script (stopping a friTap capture gracefully) and drop everything it owned from the server state. */
@@ -246,14 +283,14 @@ async function unloadAndForgetScript(state: ReturnType<typeof getState>, session
 }
 
 /** Refuse an out-of-order Java-bridge unload; the caller decides between cascade and manual LIFO. */
-function unloadOrderUnsafeError(sessionId: string, scriptEntry: ScriptEntry, newer: ScriptEntry[]): FridaMcpError {
+function unloadOrderUnsafeError(sessionId: string, scriptEntry: ScriptEntry, newer: ScriptEntry[], cascadeRetry: OrderedUnloadOptions['cascadeRetry']): FridaMcpError {
   const newerScripts = newer.map((entry) => ({ script_id: entry.id, name: entry.name ?? null }));
   return new FridaMcpError(
     'UNLOAD_ORDER_UNSAFE',
     `Script "${scriptEntry.id}" uses the Java bridge and ${newer.length} newer Java-bridge script(s) are still loaded in session "${sessionId}". ` +
       'Java hooks must be unloaded newest-first; unloading this one first can crash the app (SIGBUS). Nothing was unloaded.',
     [
-      { tool: 'unload_script', args: { session_id: sessionId, script_id: scriptEntry.id, cascade: true }, reason: 'Unload the newer Java-bridge scripts first, then this one' },
+      { ...cascadeRetry, reason: 'Unload the newer Java-bridge scripts first, then this one' },
       { tool: 'unload_script', args: { session_id: sessionId, script_id: newer[0].id }, reason: 'Unload the newest script yourself, then retry' },
       { tool: 'stop_instrumentation', args: { session_id: sessionId }, reason: 'Tear down the whole session (always newest-first)' },
     ],

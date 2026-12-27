@@ -217,12 +217,14 @@ class ServerState {
   /**
    * Find a session by target name or pid. When `realm` is given, only a session attached in
    * that realm matches (a native and an emulated session to the same pid are distinct);
-   * without it any realm matches, as before.
+   * without it any realm matches, as before. Likewise `deviceId` restricts the match to
+   * sessions on that device: the same app or pid may be instrumented on several devices.
    */
-  findSessionByTarget(target: string, realm?: SessionRealm): SessionEntry | undefined {
+  findSessionByTarget(target: string, realm?: SessionRealm, deviceId?: string): SessionEntry | undefined {
     for (const session of this.sessions.values()) {
       const targetMatches = session.target === target || session.pid.toString() === target;
-      if (targetMatches && sessionIsInRealm(session, realm)) {
+      const deviceMatches = deviceId === undefined || session.deviceId === deviceId;
+      if (targetMatches && deviceMatches && sessionIsInRealm(session, realm)) {
         return session;
       }
     }
