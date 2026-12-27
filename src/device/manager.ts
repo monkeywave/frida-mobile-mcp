@@ -92,7 +92,7 @@ export class DeviceManager {
 
   async getDeviceInfo(deviceId: string): Promise<DeviceInfo> {
     const device = await this.getDevice(deviceId);
-    return await deviceToDetailedInfo(device);
+    return await deviceToDetailedInfo(device, this.config.remotePlatform);
   }
 
   async getDevice(deviceId: string): Promise<frida.Device> {
@@ -111,6 +111,9 @@ export class DeviceManager {
       platform = platformFromSystemParameters(params);
     } catch {
       log('debug', 'Could not detect platform from system parameters');
+    }
+    if (platform === 'unknown' && device.type === 'remote' && this.config.remotePlatform) {
+      platform = this.config.remotePlatform;
     }
     if (platform !== 'unknown') {
       platformCache.set(device.id, platform);

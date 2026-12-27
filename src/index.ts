@@ -10,11 +10,12 @@ import { logStartupBanner, log } from './helpers/logger.js';
 import { getPackageVersion } from './helpers/version.js';
 import { getState } from './state.js';
 import { addRemoteDeviceForState } from './device/manager.js';
-import { getActiveConfig, isToolProfile, parseToolsExclude, TOOL_PROFILES, type RuntimeConfig, type ToolProfile } from './config.js';
+import { getActiveConfig, isToolProfile, parseAllowedHosts, parseToolsExclude, TOOL_PROFILES, type RuntimeConfig, type ToolProfile } from './config.js';
 import { runDoctor } from './cli/doctor.js';
 import { runSetup, CLIENT_NAMES, type ClientName } from './cli/setup.js';
 import {
   runGadget,
+  readCredentialFile,
   GADGET_INTERACTIONS,
   GADGET_PLATFORMS,
   type GadgetInteraction,
@@ -26,6 +27,7 @@ interface ServeOptions {
   host: string;
   port: string;
   httpToken?: string;
+  allowedHosts?: string;
   device?: string;
   remote?: string;
   remoteToken?: string;
@@ -54,11 +56,14 @@ interface SetupCliOptions {
 interface GadgetCliOptions {
   interaction: string;
   platform: string;
-  address: string;
+  address?: string;
   port?: string;
   onPortConflict: string;
   onLoad: string;
   script?: string;
+  tokenFile?: string;
+  certificateFile?: string;
+  codeSigning?: string;
   onChange: string;
   runtime?: string;
   out?: string;
@@ -79,6 +84,7 @@ program
   .option('--host <host>', 'HTTP bind address (http transport)', '127.0.0.1')
   .option('--port <number>', 'HTTP port, 0 picks a free port (http transport)', '3000')
   .option('--http-token <token>', 'Bearer token for the http transport (or FRIDA_MCP_HTTP_TOKEN)')
+  .option('--allowed-hosts <list>', 'Comma-separated extra Host names (hostname[:port]) for the http transport, e.g. behind a reverse proxy; needs a token (or FRIDA_MCP_ALLOWED_HOSTS)')
   .option('--device <id>', 'Frida device ID to use')
   .option('--remote <host[:port]>', 'Add a remote frida-server at startup (or FRIDA_MCP_REMOTE)')
   .option('--remote-token <token>', 'Auth token of the remote frida-server (or FRIDA_MCP_REMOTE_TOKEN)')
@@ -116,11 +122,14 @@ program
   .description('Generate a frida-gadget config.json and print APK/IPA repackaging guidance')
   .option('--interaction <type>', `Gadget interaction: ${GADGET_INTERACTIONS.join(', ')}`, 'listen')
   .option('--platform <os>', `Target platform for the guidance: ${GADGET_PLATFORMS.join(', ')}`, 'android')
-  .option('--address <addr>', 'listen: bind address', '127.0.0.1')
-  .option('--port <number>', 'listen: TCP port', '27042')
+  .option('--address <addr>', 'listen: bind address (default: 127.0.0.1); connect: Portal cluster host')
+  .option('--port <number>', 'listen: TCP port (default: 27042); connect: Portal cluster port (default: 27052)')
   .option('--on-port-conflict <mode>', 'listen: fail or pick-next', 'fail')
   .option('--on-load <mode>', 'listen: resume or wait', 'wait')
   .option('--script <path>', 'script: on-device path to the agent script the gadget runs')
+  .option('--token-file <path>', 'connect: local file holding the Portal cluster token')
+  .option('--certificate-file <path>', 'connect: local PEM file with the Portal cluster TLS certificate')
+  .option('--code-signing <mode>', 'ios: optional or required; "required" runs on jailed devices without a debugger but disables Interceptor')
   .option('--on-change <mode>', 'script: ignore or reload', 'reload')
   .option('--runtime <engine>', 'GumJS runtime override: qjs or v8')
   .option('--out <path>', 'Write the config to this path instead of the platform default')
@@ -155,6 +164,9 @@ function gadget(opts: GadgetCliOptions): number {
     onPortConflict: opts.onPortConflict as 'fail' | 'pick-next',
     onLoad: opts.onLoad as 'resume' | 'wait',
     scriptPath: opts.script,
+    token: readCredentialFile('--token-file', opts.tokenFile)?.trim(),
+    certificate: readCredentialFile('--certificate-file', opts.certificateFile),
+    codeSigning: opts.codeSigning as 'optional' | 'required' | undefined,
     onChange: opts.onChange as 'ignore' | 'reload',
     runtime: opts.runtime as 'qjs' | 'v8' | undefined,
     out: opts.out,
@@ -189,6 +201,7 @@ function configOverridesFrom(opts: ServeOptions): Partial<RuntimeConfig> {
   if (opts.excludeTools !== undefined) overrides.toolsExclude = parseToolsExclude(opts.excludeTools);
   if (opts.mobileMcp === false) overrides.mobileMcp = { enabled: false } as RuntimeConfig['mobileMcp'];
   if (opts.httpToken) overrides.httpToken = opts.httpToken;
+  if (opts.allowedHosts !== undefined) overrides.allowedHosts = parseAllowedHosts(opts.allowedHosts);
   if (opts.remote) overrides.remoteDevice = opts.remote;
   if (opts.remoteToken) overrides.remoteToken = opts.remoteToken;
   if (opts.remoteCert) overrides.remoteCertificate = opts.remoteCert;
@@ -223,10 +236,12 @@ function parsePort(value: string): number {
 }
 
 async function startHttp(opts: ServeOptions): Promise<HttpServerHandle> {
+  const config = getActiveConfig();
   const handle = await startHttpServer({
     host: opts.host,
     port: parsePort(opts.port),
-    token: getActiveConfig()?.httpToken,
+    token: config?.httpToken,
+    allowedHosts: config?.allowedHosts,
     createSessionServer,
   });
   console.error(JSON.stringify({ event: 'listening', url: handle.url, transport: 'http' }));

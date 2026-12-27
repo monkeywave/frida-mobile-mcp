@@ -122,6 +122,30 @@ describe('loadConfig', () => {
       expect(config.remoteCertificate).toBe('/cli.pem');
     });
 
+    it('FRIDA_MCP_REMOTE_PLATFORM (any case) sets the remote platform', async () => {
+      setEnv('FRIDA_MCP_REMOTE_PLATFORM', ' iOS ');
+      expect((await freshLoadConfig()).remotePlatform).toBe('ios');
+    });
+
+    it('an unknown FRIDA_MCP_REMOTE_PLATFORM warns and is ignored', async () => {
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+      setEnv('FRIDA_MCP_REMOTE_PLATFORM', 'symbian');
+      expect((await freshLoadConfig()).remotePlatform).toBeUndefined();
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('FRIDA_MCP_REMOTE_PLATFORM'))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it('FRIDA_MCP_ALLOWED_HOSTS is split on commas, trimmed and lower-cased', async () => {
+      expect((await freshLoadConfig()).allowedHosts).toEqual([]);
+      setEnv('FRIDA_MCP_ALLOWED_HOSTS', ' MCP.Example.com , ,proxy.example.com:8443,');
+      expect((await freshLoadConfig()).allowedHosts).toEqual(['mcp.example.com', 'proxy.example.com:8443']);
+    });
+
+    it('a blank FRIDA_MCP_ALLOWED_HOSTS keeps the CLI override', async () => {
+      setEnv('FRIDA_MCP_ALLOWED_HOSTS', ' ');
+      expect((await freshLoadConfig({ allowedHosts: ['cli.example.com'] })).allowedHosts).toEqual(['cli.example.com']);
+    });
+
     it('defaults to the full tool profile with no exclusions', async () => {
       const config = await freshLoadConfig();
       expect(config.toolProfile).toBe('full');

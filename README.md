@@ -17,7 +17,7 @@ frida-mobile-mcp setup --client cursor    # write the server into a client confi
 frida-mobile-mcp gadget --platform android --print   # generate a frida-gadget config.json + APK/IPA repackaging guidance
 ```
 
-The `gadget` command generates a [frida-gadget](https://frida.re/docs/gadget/) `config.json` (`--interaction listen` or `--interaction script`) and prints the APK/IPA repackaging steps. Embedding the gadget is the only way to instrument native detection that runs in `.init_array` / `JNI_OnLoad` **before** an attach-time script can load, and it removes the frida-server `:27042` port as a fingerprint — see `frida_help({ topic: "evasion" })`.
+The `gadget` command generates a [frida-gadget](https://frida.re/docs/gadget/) `config.json` (`--interaction listen`, `script`, or `connect` for a [Frida Portal](https://frida.re/docs/gadget/#connect)) and prints the APK/IPA repackaging steps. `connect` needs `--address`, `--token-file` and `--certificate-file`; the config embeds the token, so do not share it or the repackaged app. For jailed iOS devices without a debugger pass `--code-signing required`; it disables Frida's Interceptor, so it is not the default. Embedding the gadget is the only way to instrument native detection that runs in `.init_array` / `JNI_OnLoad` **before** an attach-time script can load, and it removes the frida-server `:27042` port as a fingerprint — see `frida_help({ topic: "evasion" })`.
 
 Claude Code:
 
@@ -54,7 +54,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
   adb shell "su -c '/data/local/tmp/frida-server &'"
   ```
 
-- iOS: a jailbroken device with the matching Frida package from the Frida Cydia/Sileo repository. Non-jailbroken devices need the app repackaged with the Frida Gadget; the server then attaches to the gadget-enabled process like any other.
+- iOS: a jailbroken device with the matching Frida package from the Frida Cydia/Sileo repository. Non-jailbroken devices need the app repackaged with the Frida Gadget and re-signed with a provisioning profile valid for the device; the server then attaches to the gadget-enabled process like any other.
 - Optional: `pip install friTap` for `capture_tls` (otherwise the pinned agent is downloaded on first use), and network access for `npx -y @mobilenext/mobile-mcp@latest` on first `mobile_action`.
 
 ## What is new for Frida 17
@@ -194,7 +194,7 @@ frida-mobile-mcp --transport http --port 3000                 # loopback (127.0.
 FRIDA_MCP_HTTP_TOKEN=<token> frida-mobile-mcp --transport http --host 0.0.0.0 --port 3000
 ```
 
-Streamable HTTP endpoint at `/mcp` with one MCP session per client (`Mcp-Session-Id`); `DELETE /mcp` with that header ends the session. The server binds to loopback by default; a Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is mandatory when `--host` is not a loopback address and the server refuses to start without one. `Host` and `Origin` headers are validated against the bound host (DNS-rebinding protection). There is no TLS; use a reverse proxy or SSH tunnel across networks. `--port 0` picks a free port; the bound URL is printed as a JSON line on stderr. Full curl examples: [docs/clients.md](docs/clients.md#http-mode).
+Streamable HTTP endpoint at `/mcp` with one MCP session per client (`Mcp-Session-Id`); `DELETE /mcp` with that header ends the session. The server binds to loopback by default; a Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is mandatory when `--host` is not a loopback address and the server refuses to start without one. `Host` and `Origin` headers are validated against the bound host (DNS-rebinding protection). With a wildcard bind (`0.0.0.0`, `::`) the machine's own IP addresses and loopback names are accepted; any other name, such as a DNS name or a reverse proxy's public host, must be listed with `--allowed-hosts <list>` or `FRIDA_MCP_ALLOWED_HOSTS`, which makes the token mandatory on loopback too. There is no TLS; use a reverse proxy or SSH tunnel across networks. `--port 0` picks a free port; the bound URL is printed as a JSON line on stderr. Full curl examples: [docs/clients.md](docs/clients.md#http-mode).
 
 ## Library usage
 
@@ -240,10 +240,12 @@ Config file `~/.config/frida-mobile-mcp/config.json` (merged over defaults, then
 | `FRIDA_MCP_ALLOW_NATIVE_INJECTION` | unset | `1`/`true` enables `inject_library` (native .so/.dylib injection); a capability separate from custom scripts |
 | `FRIDA_MCP_ALLOW_ADB_SHELL` | unset | `1`/`true` enables `adb_shell` (arbitrary device shell commands) |
 | `FRIDA_MCP_DEBUG` | unset | `1` enables debug logging on stderr; same as `--debug` |
-| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server added as a remote device at startup (port 27042); same as `--remote` |
-| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token of that frida-server (`frida-server --token`); same as `--remote-token` |
+| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server or Frida Portal control endpoint added as a remote device at startup (port 27042); same as `--remote` |
+| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token of that endpoint (`frida-server --token`, or the Portal's control token); same as `--remote-token` |
 | `FRIDA_MCP_REMOTE_CERT` | unset | Path to the PEM certificate of a TLS frida-server (`frida-server --certificate`); same as `--remote-cert` |
+| `FRIDA_MCP_REMOTE_PLATFORM` | unset | Platform of a remote device that cannot report system parameters, such as a Frida Portal: `android`, `ios`, `linux`, `macos` or `windows` |
 | `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token` |
+| `FRIDA_MCP_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` names (`hostname[:port]`) the HTTP transport accepts, e.g. behind a reverse proxy; needs a token; same as `--allowed-hosts` |
 | `FRIDA_MCP_SCHEMA_PROFILE` | `full` | `compact` shortens tool schemas for small context windows |
 | `FRIDA_MCP_TOOL_PROFILE` | `full` | `core` registers only the core tool set (smaller `tools/list`, e.g. next to REA); also `--tool-profile`. With `FRIDA_MCP_SCHEMA_PROFILE=compact` the catalog drops to 17% of full; see [docs/rea.md](docs/rea.md#4-context-budget) |
 | `FRIDA_MCP_TOOLS_EXCLUDE` | (none) | Comma-separated tool-name globs never registered, e.g. `adb_*,frida_server_*` when REA's ADB tools handle the device; also `--exclude-tools`. `get_status` reports the count as `hidden_tools` |
@@ -269,7 +271,7 @@ Config file `~/.config/frida-mobile-mcp/config.json` (merged over defaults, then
 - Every tool call is appended to the JSONL audit log at `auditLogPath` with its `evidence_id`.
 - Every tool result (including memory dumps' metadata, read memory and found secrets) is persisted under the evidence path (`evidence.path`, default `~/.config/frida-mobile-mcp/evidence`) with mode 0600; opt out with `FRIDA_MCP_EVIDENCE=0`.
 - `dump_module_memory` only writes under the current directory, the OS temp directory or `~/.config/frida-mobile-mcp/dumps`.
-- HTTP transport: loopback bind by default, token required off-loopback, Host/Origin validation.
+- HTTP transport: loopback bind by default, token required off-loopback and whenever `allowedHosts` is set, Host/Origin validation.
 
 See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 

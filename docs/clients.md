@@ -48,6 +48,7 @@ Options:
   --host <addr>            HTTP bind address (default: 127.0.0.1)
   --port <n>               HTTP port; 0 picks a free port
   --http-token <token>     Bearer token for HTTP clients (or FRIDA_MCP_HTTP_TOKEN)
+  --allowed-hosts <list>   Extra Host names to accept, hostname[:port] (or FRIDA_MCP_ALLOWED_HOSTS)
 ```
 
 ### doctor
@@ -299,8 +300,13 @@ curl -X DELETE http://127.0.0.1:3000/mcp \
 
 - The server binds to `127.0.0.1` by default. Only local clients can reach it.
 - A Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is required when `--host` is anything other than a loopback address; the server refuses to start without one. Set one on loopback too if other users share the machine.
-- `Host` and `Origin` request headers are validated against the bound host to block DNS rebinding from a browser.
-- There is no TLS. For access across a network, put the server behind a reverse proxy that terminates HTTPS, or tunnel over SSH.
+- `Host` and `Origin` request headers are validated against the bound host to block DNS rebinding from a browser. With a wildcard bind (`--host 0.0.0.0` or `::`) the machine's own interface IP addresses and the loopback names are accepted, so `http://192.168.1.10:3000/mcp` works; DNS names are rejected with 403 unless listed.
+- `--allowed-hosts` / `FRIDA_MCP_ALLOWED_HOSTS` lists further names, comma-separated, as `hostname[:port]` without a scheme or wildcard (case-insensitive). An entry without a port matches the bare name and the name with the server's own port; list any other port explicitly. A token is required whenever hosts are listed, even on loopback, because a reverse proxy makes the server reachable from outside.
+- There is no TLS. For access across a network, put the server behind a reverse proxy that terminates HTTPS, or tunnel over SSH. Behind a proxy that forwards the original `Host`, list its public name:
+
+  ```bash
+  FRIDA_MCP_HTTP_TOKEN=<token> frida-mobile-mcp --transport http --port 3000 --allowed-hosts mcp.example.com
+  ```
 - The server has the same powers as any Frida session on the connected device. Treat the token like a credential.
 
 ## Remote frida-server
@@ -332,6 +338,28 @@ A frida-server reachable over the network is open to anyone who can connect to i
 ```bash
 FRIDA_MCP_REMOTE=192.168.1.5:27042 FRIDA_MCP_REMOTE_TOKEN=<t> npx -y frida-mobile-mcp
 ```
+
+### Frida Portal
+
+The same settings reach the control endpoint of a [Frida Portal](https://frida.re/docs/gadget/#connect), which apps with an embedded Gadget connect out to. Create the Gadget config with the Portal's cluster address, token and TLS certificate:
+
+```bash
+frida-mobile-mcp gadget --platform ios --interaction connect --address portal.example.com \
+  --token-file cluster-token.txt --certificate-file portal.pem --code-signing required
+```
+
+The cluster port defaults to `27052`. The generated config holds the token in plain text (written with mode 0600), so share neither it nor the repackaged app. `--code-signing required` is for jailed iOS devices without a debugger; it disables Frida's Interceptor, so leave it out where Interceptor is needed and allowed.
+
+Then connect this server to the control endpoint:
+
+```bash
+FRIDA_MCP_REMOTE=portal.example.com:27042 FRIDA_MCP_REMOTE_TOKEN=<control-token> \
+  FRIDA_MCP_REMOTE_PLATFORM=ios npx -y frida-mobile-mcp
+```
+
+A Portal does not report system parameters, so `FRIDA_MCP_REMOTE_PLATFORM` tells the server which bridge to load. It applies only to remote devices that do not report a platform themselves. A Portal cannot spawn apps either: launch the app on the device first, then attach.
+
+### USB port forwarding
 
 For a USB-tethered device you can forward the port instead of exposing it on Wi-Fi:
 
@@ -399,10 +427,12 @@ FRIDA_MCP_SCHEMA_PROFILE=compact             # short descriptions; core + compac
 | `FRITAP_AGENT_PATH` | Path to a friTap fritap_agent.js bundle for capture_tls (otherwise the installed friTap Python package or a pinned download is used) |
 | `FRIDA_MCP_COMPILER_PROJECT_DIR` | Cache directory for the frida.Compiler project used to compile ES module scripts |
 | `FRIDA_MCP_BRIDGES_DIR` | Directory with prebuilt Java/ObjC bridge bundles (defaults to dist/bridges inside the package) |
-| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server to add as a remote device at startup; port defaults to `27042`; same as `--remote` |
-| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token the remote frida-server was started with (`--token`); same as `--remote-token` |
+| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server or Frida Portal control endpoint to add as a remote device at startup; port defaults to `27042`; same as `--remote` |
+| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token the remote frida-server was started with (`--token`), or the Portal's control token; same as `--remote-token` |
 | `FRIDA_MCP_REMOTE_CERT` | unset | Path to the PEM certificate of a TLS remote frida-server (`--certificate`); same as `--remote-cert` |
-| `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token`; required when `--host` is not loopback |
+| `FRIDA_MCP_REMOTE_PLATFORM` | unset | Platform of a remote device that cannot report system parameters, such as a Frida Portal: `android`, `ios`, `linux`, `macos` or `windows` |
+| `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token`; required when `--host` is not loopback or allowed hosts are set |
+| `FRIDA_MCP_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` names (`hostname[:port]`) the HTTP transport accepts, e.g. behind a reverse proxy; needs a token; same as `--allowed-hosts` |
 | `FRIDA_MCP_SCHEMA_PROFILE` | `full` | `compact` shortens tool schemas and descriptions for clients with small context windows |
 | `FRIDA_MCP_TOOL_PROFILE` | `full` | `core` registers only the core tool set (smaller `tools/list`, e.g. next to REA); also `--tool-profile` |
 | `FRIDA_MCP_TOOLS_EXCLUDE` | (none) | Comma-separated tool-name globs never registered, e.g. `adb_*,frida_server_*`; also `--exclude-tools` |

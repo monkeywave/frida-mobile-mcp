@@ -141,7 +141,11 @@ answer to that class is frida-gadget embedded in a repackaged app (layer 3).
    on-device with **no listening port at all**; `gadget --interaction listen
    --port 1337 --on-load wait` blocks the app at launch until a client attaches
    (`FRIDA_MCP_REMOTE=127.0.0.1:1337`). This is the fix for the `.init_array`
-   limitation above.
+   limitation above. `gadget --interaction connect` (with `--address`,
+   `--token-file`, `--certificate-file`) makes the app connect out to a Frida
+   Portal; a Portal cannot spawn apps and needs `FRIDA_MCP_REMOTE_PLATFORM`.
+   On iOS, `--code-signing required` runs on jailed devices without a debugger
+   but disables `Interceptor`, so native hooks do not work there.
 
 4. **Hide the tracer at the OS level (device-side, out of band).** Use
    **Magisk DenyList + Shamiko** (or Zygisk) to hide root/Magisk from the

@@ -308,6 +308,9 @@ export interface DeviceInfo {
   arch?: string;
 }
 
+/** Platforms a remote device can be declared as (`FRIDA_MCP_REMOTE_PLATFORM`). */
+export type RemotePlatform = 'android' | 'ios' | 'linux' | 'macos' | 'windows';
+
 // Config types
 export interface FridaMcpConfig {
   allowCustomScripts: boolean;
@@ -331,6 +334,11 @@ export interface FridaMcpConfig {
   auditLogPath: string;
   mobileMcp: MobileMcpConfig;
   rateLimits: RateLimitConfig;
+  /**
+   * Platform assumed for a remote device that cannot report its system parameters, such as a
+   * Frida Portal. Env: `FRIDA_MCP_REMOTE_PLATFORM`.
+   */
+  remotePlatform?: RemotePlatform;
   /**
    * Pre-warm a script-runtime snapshot of the preamble + bridges per session so the ~300 KB
    * Java/ObjC bridge is not re-sent and re-evaluated for every script. Requires the V8 runtime

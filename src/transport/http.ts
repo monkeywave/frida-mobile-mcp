@@ -6,12 +6,14 @@
  * endpoint is `POST|GET|DELETE /mcp`; `DELETE` with `Mcp-Session-Id` ends a session.
  *
  * Security: the server binds to loopback by default and validates `Host`/`Origin` against the
- * bound address (DNS-rebinding protection). A bearer token is optional on loopback and
- * mandatory on any other bind address. The SDK's own `allowedHosts` option is deprecated in
+ * bound address (DNS-rebinding protection); a wildcard bind accepts the machine's own interface
+ * addresses, and other names only when listed in `allowedHosts`. A bearer token is optional on
+ * loopback and mandatory on any other bind address or when `allowedHosts` is set. The SDK's own `allowedHosts` option is deprecated in
  * favour of external middleware, which is what `validateRequest` below implements.
  */
 import { createServer as createNodeServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { isIPv6, type AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { isInitializeRequest } from '@modelcontextprotocol/server';
 import type { McpServer } from '@modelcontextprotocol/server';
@@ -21,14 +23,23 @@ import { log } from '../helpers/logger.js';
 export const DEFAULT_HTTP_PATH = '/mcp';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '::ffff:127.0.0.1', '0.0.0.0', '::']);
+const LOOPBACK_HOST_HEADERS = ['localhost', '127.0.0.1', '[::1]'];
+const WILDCARD_HOSTS = new Set(['0.0.0.0', '::']);
+/** `hostname[:port]` or `[ipv6][:port]`: no scheme, path, wildcard or whitespace. */
+const ALLOWED_HOST_PATTERN = /^(?:\[[0-9a-f:.]+\]|[^\s/:@?#*[\]]+)(?::\d{1,5})?$/;
 
 export interface HttpTransportOptions {
   /** Interface to bind; loopback unless a token is configured. */
   host: string;
   /** TCP port; 0 picks an ephemeral port. */
   port: number;
-  /** Bearer token clients must send. Required when `host` is not loopback. */
+  /** Bearer token clients must send. Required when `host` is not loopback or `allowedHosts` is set. */
   token?: string;
+  /**
+   * Extra `Host` values to accept (`hostname[:port]`), e.g. the public name of a reverse proxy.
+   * An entry without a port matches the bare name and the name with the bound port.
+   */
+  allowedHosts?: readonly string[];
   /** Endpoint path (default `/mcp`). */
   path?: string;
   /** Produces the `McpServer` connected to each new MCP session. */
@@ -56,12 +67,41 @@ export function isLoopbackHost(host: string): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
 }
 
-/** Host header values accepted for a given bind address and port. */
-export function allowedHostHeaders(bindHost: string, port: number): string[] {
-  const names = isLoopbackHost(bindHost)
-    ? ['localhost', '127.0.0.1', '[::1]']
-    : [bindHost.includes(':') ? `[${bindHost}]` : bindHost];
-  return names.flatMap((name) => [name, `${name}:${port}`]);
+/** Host header values accepted for a given bind address and port, plus the configured `extraHosts`. */
+export function allowedHostHeaders(bindHost: string, port: number, extraHosts: readonly string[] = []): string[] {
+  const names = [...bindHostNames(bindHost), ...normalizeAllowedHosts(extraHosts)];
+  return names.flatMap((name) => (hasPort(name) ? [name] : [name, `${name}:${port}`]));
+}
+
+/** Names a client can legitimately use for the bind address itself. */
+function bindHostNames(bindHost: string): string[] {
+  const host = bindHost.trim().toLowerCase();
+  if (isLoopbackHost(host)) return LOOPBACK_HOST_HEADERS;
+  if (WILDCARD_HOSTS.has(host)) return [formatUrlHost(host), ...LOOPBACK_HOST_HEADERS, ...ownInterfaceHosts()];
+  return [formatUrlHost(host)];
+}
+
+/** IP addresses of this machine's interfaces in Host header notation (IPv6 bracketed). */
+function ownInterfaceHosts(): string[] {
+  return Object.values(networkInterfaces())
+    .flatMap((addresses) => addresses ?? [])
+    .map(({ address }) => formatUrlHost(address.toLowerCase()));
+}
+
+/** Lower-case the entries and bracket bare IPv6 addresses; throws on anything that is not `hostname[:port]`. */
+function normalizeAllowedHosts(hosts: readonly string[]): string[] {
+  return hosts.map((entry) => {
+    const host = entry.trim().toLowerCase();
+    const normalized = isIPv6(host) ? `[${host}]` : host;
+    if (!ALLOWED_HOST_PATTERN.test(normalized)) {
+      throw new Error(`Invalid allowed host "${entry}": expected hostname[:port] without a scheme, path or wildcard`);
+    }
+    return normalized;
+  });
+}
+
+function hasPort(host: string): boolean {
+  return /:\d+$/.test(host);
 }
 
 export function isAllowedHostHeader(hostHeader: string | undefined, allowed: readonly string[]): boolean {
@@ -91,11 +131,18 @@ export function checkBearerToken(header: string | undefined, token: string): boo
 }
 
 /** Throws when the configuration would expose the server without authentication. */
-export function assertHttpOptions(options: Pick<HttpTransportOptions, 'host' | 'token'>): void {
+export function assertHttpOptions(options: Pick<HttpTransportOptions, 'host' | 'token' | 'allowedHosts'>): void {
   if (!isLoopbackHost(options.host) && !options.token) {
     throw new Error(
       `Refusing to bind HTTP transport to non-loopback host "${options.host}" without a token. ` +
         'Pass --http-token <token> or set FRIDA_MCP_HTTP_TOKEN.'
+    );
+  }
+  const allowedHosts = normalizeAllowedHosts(options.allowedHosts ?? []);
+  if (allowedHosts.length > 0 && !options.token) {
+    throw new Error(
+      `Refusing to accept allowed hosts (${allowedHosts.join(', ')}) without a token: a reverse proxy makes even a ` +
+        'loopback bind reachable from outside. Pass --http-token <token> or set FRIDA_MCP_HTTP_TOKEN.'
     );
   }
 }
@@ -125,10 +172,12 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
 
 class HttpSessionRouter {
   private readonly sessions = new Map<string, McpSession>();
-  private readonly allowedHosts: string[];
 
-  constructor(private readonly options: HttpTransportOptions, port: number) {
-    this.allowedHosts = allowedHostHeaders(options.host, port);
+  constructor(private readonly options: HttpTransportOptions, private readonly port: number) {}
+
+  /** Evaluated per request: on a wildcard bind, interface addresses change with Wi-Fi, VPN or DHCP. */
+  private allowedHosts(): string[] {
+    return allowedHostHeaders(this.options.host, this.port, this.options.allowedHosts);
   }
 
   get sessionCount(): number {
@@ -147,11 +196,12 @@ class HttpSessionRouter {
 
   /** Host, Origin, token and path checks; writes the error response and returns false on failure. */
   private validateRequest(req: IncomingMessage, res: ServerResponse): boolean {
-    if (!isAllowedHostHeader(req.headers.host, this.allowedHosts)) {
+    const allowedHosts = this.allowedHosts();
+    if (!isAllowedHostHeader(req.headers.host, allowedHosts)) {
       sendJsonError(res, 403, 'Forbidden: Host header not allowed');
       return false;
     }
-    if (!isAllowedOrigin(req.headers.origin, this.allowedHosts)) {
+    if (!isAllowedOrigin(req.headers.origin, allowedHosts)) {
       sendJsonError(res, 403, 'Forbidden: Origin not allowed');
       return false;
     }

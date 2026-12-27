@@ -420,6 +420,10 @@ gadget \`config.json\` and prints the APK/IPA repackaging steps:
   listening port at all** (nothing to fingerprint), agent runs from \`.init_array\`.
 - \`gadget --interaction listen --port 1337 --on-load wait\` — the app blocks at launch until a
   client attaches; then set \`FRIDA_MCP_REMOTE=127.0.0.1:1337\`.
+- \`gadget --interaction connect --address <host> --token-file <f> --certificate-file <f>\` — the
+  app connects out to a Frida Portal, which cannot spawn apps; set \`FRIDA_MCP_REMOTE_PLATFORM\`.
+- iOS: \`--code-signing required\` runs on jailed devices without a debugger but disables
+  \`Interceptor\`, so native hooks do not work.
 This is the honest fix for the \`.init_array\`/\`JNI_OnLoad\` limitation above.
 
 ## Layer 4 — hide the tracer at the OS level (device-side, out of band)

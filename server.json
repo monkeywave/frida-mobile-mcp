@@ -124,6 +124,19 @@
           "isSecret": false
         },
         {
+          "name": "FRIDA_MCP_REMOTE_PLATFORM",
+          "description": "Platform of a remote device that cannot report its system parameters, such as a Frida Portal.",
+          "isRequired": false,
+          "isSecret": false,
+          "choices": [
+            "android",
+            "ios",
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        {
           "name": "FRIDA_MCP_SCHEMA_PROFILE",
           "description": "Tool schema profile. \"compact\" shortens tool schemas and descriptions for clients with small context windows.",
           "isRequired": false,
@@ -161,9 +174,15 @@
         },
         {
           "name": "FRIDA_MCP_HTTP_TOKEN",
-          "description": "Bearer token required by HTTP clients. Only used with --transport http (required when --host is not loopback); unused for the default stdio transport.",
+          "description": "Bearer token required by HTTP clients. Only used with --transport http (required when --host is not loopback or FRIDA_MCP_ALLOWED_HOSTS is set); unused for the default stdio transport.",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "FRIDA_MCP_ALLOWED_HOSTS",
+          "description": "Comma-separated extra Host names (hostname[:port]) the HTTP transport accepts, e.g. behind a reverse proxy. Only used with --transport http; requires FRIDA_MCP_HTTP_TOKEN.",
+          "isRequired": false,
+          "isSecret": false
         },
         {
           "name": "FRIDA_MCP_RUNTIME",
