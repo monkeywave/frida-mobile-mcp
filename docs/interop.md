@@ -412,7 +412,7 @@ the host machine:
 ### 6.5 One frida native addon
 
 Depend on a `frida` range compatible with this package (`^17`, currently
-`^17.26.2`) so npm dedupes it to one copy. Mismatched versions install two
+`^17.32.3`) so npm dedupes it to one copy. Mismatched versions install two
 native addons with separate device managers and sessions, which the shared
 state cannot see across.
 

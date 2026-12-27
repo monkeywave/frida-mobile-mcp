@@ -79,11 +79,10 @@ export function abiToFridaArch(abi: string): string | null {
   }
 }
 
-/** GitHub release asset URL for a given frida version + frida arch (e.g. v17.2.1, arm64). */
+/** GitHub release asset URL for a given frida version + frida arch (e.g. 17.2.1, arm64). Frida's release tags have no `v` prefix. */
 export function fridaServerAssetUrl(version: string, arch: string): string {
-  const tag = version.startsWith('v') ? version : `v${version}`;
-  const bare = tag.slice(1);
-  return `https://github.com/frida/frida/releases/download/${tag}/frida-server-${bare}-android-${arch}.xz`;
+  const tag = version.replace(/^v/, '');
+  return `https://github.com/frida/frida/releases/download/${tag}/frida-server-${tag}-android-${arch}.xz`;
 }
 
 /** Build the device-side command that launches frida-server detached (`-D` daemonizes). */

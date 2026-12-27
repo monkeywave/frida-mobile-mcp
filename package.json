@@ -62,7 +62,7 @@
     "@modelcontextprotocol/server": "^2.3.1",
     "@toon-format/toon": "^4.4.0",
     "commander": "^15.0.0",
-    "frida": "^17.26.2",
+    "frida": "^17.32.3",
     "zod": "^4.2.0"
   },
   "devDependencies": {
@@ -72,7 +72,7 @@
     "@rollup/plugin-terser": "^1.0.0",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^5.0.5",
-    "frida-java-bridge": "^7.0.13",
+    "frida-java-bridge": "7.0.13",
     "frida-objc-bridge": "^8.0.6",
     "rollup": "^4.64.10",
     "typescript": "^5.5.0",
@@ -82,6 +82,6 @@
     "node": ">=22.12"
   },
   "allowScripts": {
-    "frida@17.26.2": true
+    "frida@17.32.3": true
   }
 }

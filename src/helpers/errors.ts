@@ -293,12 +293,36 @@ export class FritapAgentUnavailableError extends FridaMcpError {
   }
 }
 
+/** `error.code` set by frida-node >= 17.32.2; undefined on older versions and non-Frida errors. */
+function fridaErrorCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Classify by Frida's own error code, which does not depend on the message wording. */
+function errorFromFridaCode(code: string | undefined, message: string): FridaMcpError | null {
+  switch (code) {
+    case 'process-not-found':
+    case 'executable-not-found':
+      return new ProcessNotFoundError(message);
+    case 'timed-out':
+      return new FridaMcpError('FRIDA_TIMEOUT', message, [
+        { tool: 'get_status', reason: 'Check current state, then retry' },
+      ]);
+    default:
+      return null;
+  }
+}
+
 export function wrapFridaError(err: unknown): FridaMcpError {
   if (err instanceof FridaMcpError) return err;
 
   const message = err instanceof Error ? err.message : String(err);
 
-  if (message.includes('unable to find device')) {
+  const byCode = errorFromFridaCode(fridaErrorCode(err), message);
+  if (byCode) return byCode;
+
+  if (/unable to find device|device not found/i.test(message)) {
     return new DeviceNotFoundError();
   }
   if (message.includes('unable to find process')) {

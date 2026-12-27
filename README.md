@@ -44,12 +44,12 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
 ## Requirements
 
 - Node.js >= 22.12 (CI runs 22 and 24 on Linux, macOS and Windows). `npm install` runs the `frida` package's install script, which downloads the native frida-node prebuild.
-- A device or emulator running **frida-server 17.x**. This package depends on frida-node `^17.26.2`; frida-server on the device should be 17.26.x (same major is required, same minor is recommended; `realm: 'emulated'` needs >= 17.26). `frida-mobile-mcp doctor` prints both versions and flags mismatches.
+- A device or emulator running **frida-server 17.x**. This package depends on frida-node `^17.32.3`; frida-server on the device should be 17.32.x, 17.32.1 or newer (same major is required, same minor is recommended; `realm: 'emulated'` needs >= 17.26). `frida-mobile-mcp doctor` prints the frida-node version and explains connection errors that point to a mismatch; the `frida_server_status` tool gives the download URL of the matching Android frida-server. Check the installed one with `frida-server --version` on the device.
 - Android: download the matching `frida-server-17.x.y-android-<arch>.xz` from <https://github.com/frida/frida/releases>, then
 
   ```bash
-  xz -d frida-server-17.26.2-android-arm64.xz
-  adb push frida-server-17.26.2-android-arm64 /data/local/tmp/frida-server
+  xz -d frida-server-17.32.3-android-arm64.xz
+  adb push frida-server-17.32.3-android-arm64 /data/local/tmp/frida-server
   adb shell "chmod 755 /data/local/tmp/frida-server"
   adb shell "su -c '/data/local/tmp/frida-server &'"
   ```

@@ -71,9 +71,9 @@ describe('server pure helpers', () => {
 
   it('builds the GitHub asset URL for a version + arch', () => {
     expect(fridaServerAssetUrl('17.2.1', 'arm64')).toBe(
-      'https://github.com/frida/frida/releases/download/v17.2.1/frida-server-17.2.1-android-arm64.xz',
+      'https://github.com/frida/frida/releases/download/17.2.1/frida-server-17.2.1-android-arm64.xz',
     );
-    expect(fridaServerAssetUrl('v17.2.1', 'arm64')).toContain('/v17.2.1/');
+    expect(fridaServerAssetUrl('v17.2.1', 'arm64')).toBe(fridaServerAssetUrl('17.2.1', 'arm64'));
   });
 
   it('builds a daemonized start command with a custom port, via su', () => {

@@ -100,8 +100,15 @@ const PROJECT_PACKAGE_JSON = {
 
 const JAVA_BRIDGE_PACKAGE = 'frida-java-bridge';
 
+/**
+ * Exact, not `@7`: 7.1.0 crashes apps on Android 16 QPR2/17 when object arrays are converted
+ * (frida-packages/frida-java-bridge#422) and after detach with hooked native methods (#426).
+ * Keep in step with the devDependency in package.json.
+ */
+const JAVA_BRIDGE_SPEC = `${JAVA_BRIDGE_PACKAGE}@7.0.13`;
+
 const DEPENDENCIES: readonly DependencySpec[] = [
-  { name: JAVA_BRIDGE_PACKAGE, spec: 'frida-java-bridge@7', required: true },
+  { name: JAVA_BRIDGE_PACKAGE, spec: JAVA_BRIDGE_SPEC, required: true },
   { name: 'frida-objc-bridge', spec: 'frida-objc-bridge@8', required: true },
   { name: '@types/frida-gum', spec: '@types/frida-gum', required: false },
 ];

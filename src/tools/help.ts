@@ -484,7 +484,7 @@ code), so user input can't become code:
 - \`__FRIDA_MCP__.options\` — the object you passed; read every parameter from here
 
 ## Preamble helpers (classic JS, always present)
-- \`findExport(lib, name)\` — Frida 17 export lookup. \`lib\` null/'' → \`Module.findGlobalExportByName(name)\`; else \`Process.findModuleByName(lib).findExportByName(name)\`. Returns a NativePointer or null.
+- \`findExport(lib, name)\` — Frida 17 export lookup. \`lib\` null/'' → \`Module.findGlobalExportByName(name)\`; else \`Process.findModuleByName(lib).findExportByName(name)\`. Returns a NativePointer or null. Since Frida 17.30 the lookup is module-local on Android/Linux: name the library that defines the symbol, not one that merely links to it.
 - \`hookNative(lib, name, callbacks, options?)\` — resolve + \`Interceptor.attach\` with bookkeeping; the optional 4th arg carries Frida 17.10 options ({ scenario, relocation, scratchRegister, redirectSpaceHint }).
 - \`javaPerform(fn)\` — Promise-returning \`Java.perform\` (use in rpc.exports; frida awaits the promise). Rejects cleanly if the Java bridge is absent.
 - \`objcClassNames()\` — flattened \`ObjC.enumerateLoadedClassesSync()\`.

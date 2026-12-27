@@ -71,7 +71,7 @@ the anti-Frida (RASP) playbook.
 ARM libraries run under native-bridge translation (Houdini/libndk). Use
 `realm: 'emulated'` to hook those ARM libraries; the session records the realm
 and the result echoes it. Requires Frida >= 17.26 on the device (matching
-frida-server; node bundles 17.26.2, so run frida-server 17.26.x).
+frida-server; node bundles 17.32.3, so run frida-server 17.32.x, not 17.32.0).
 `spawn_process` kills the spawned process if the attach fails.
 When a tool targets an app that is not running, it is spawned and resumed
 *before* the attach (Android kills apps not resumed within ~10 s of a spawn).

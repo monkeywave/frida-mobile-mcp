@@ -78,6 +78,21 @@ describe('wrapFridaError', () => {
   it('classifies device not found errors', () => {
     const wrapped = wrapFridaError(new Error('unable to find device with id'));
     expect(wrapped.code).toBe('DEVICE_NOT_FOUND');
+    expect(wrapFridaError(new Error('Device not found')).code).toBe('DEVICE_NOT_FOUND');
+  });
+
+  it.each([
+    ['process-not-found', 'PROCESS_NOT_FOUND'],
+    ['executable-not-found', 'PROCESS_NOT_FOUND'],
+    ['timed-out', 'FRIDA_TIMEOUT'],
+  ])('prefers the frida error code %s over the message text', (fridaCode, expected) => {
+    const err = Object.assign(new Error('some script text'), { code: fridaCode });
+    expect(wrapFridaError(err).code).toBe(expected);
+  });
+
+  it('falls back to the message for codes it does not map', () => {
+    const err = Object.assign(new Error('unable to find process'), { code: 'EPERM' });
+    expect(wrapFridaError(err).code).toBe('PROCESS_NOT_FOUND');
   });
 });
 
