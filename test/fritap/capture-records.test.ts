@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 vi.mock('../../src/helpers/logger.js', () => ({
   log: vi.fn(),
@@ -6,7 +9,7 @@ vi.mock('../../src/helpers/logger.js', () => ({
   audit: vi.fn(),
 }));
 
-import { FritapCapture, MAX_TRACKED_LIBRARIES, OTHER_LIBRARIES, UNKNOWN_LIBRARY } from '../../src/fritap/capture.js';
+import { FritapCapture, MAX_RECORD_HEX_BYTES, MAX_TRACKED_LIBRARIES, OTHER_LIBRARIES, UNKNOWN_LIBRARY } from '../../src/fritap/capture.js';
 
 const DATALOG = {
   contentType: 'datalog',
@@ -108,5 +111,81 @@ describe('FritapCapture ABI-3 records', () => {
     const keys = Object.keys(capture.stats.per_library);
     expect(keys.length).toBe(MAX_TRACKED_LIBRARIES + 1);
     expect(capture.stats.per_library[OTHER_LIBRARIES]).toEqual({ read: 3, write: 0, bytes: 15 });
+  });
+});
+
+describe('FritapCapture friTap 2.7 records', () => {
+  const RANDOM = 'ab'.repeat(32);
+  /** friTap's host tuple for RANDOM (friTap/synthetic_endpoints.py at v2.7.2). */
+  const CLIENT = '198.18.106.78:54066';
+  const SERVER = '198.19.42.252:443';
+  const NO_ADDRESS = { contentType: 'datalog', protocol: 'tls', function: 'SSL_write' };
+  const capture = new FritapCapture({});
+  const payloadOf = (message: object, data: Buffer | null = BYTES) => capture.handleSend(message, data)!.payload;
+
+  it('includes client_random (lower case) and stream_id (0 is valid) and keeps real addresses', () => {
+    const payload = payloadOf({ ...DATALOG, function: 'SSL_read', client_random: RANDOM.toUpperCase(), stream_id: 0 });
+    expect(payload).toMatchObject({ client_random: RANDOM, stream_id: 0, src: '127.0.0.1:443', dst: '10.0.0.1:1234' });
+    expect(payload).not.toHaveProperty('endpoints_synthetic');
+  });
+
+  it('omits absent or placeholder values', () => {
+    const payload = payloadOf({ ...DATALOG, function: 'SSL_read', client_random: '???', stream_id: null });
+    expect(payload).not.toHaveProperty('client_random');
+    expect(payload).not.toHaveProperty('stream_id');
+  });
+
+  it('gives address-less records the tuple friTap derives from the client_random, by direction', () => {
+    expect(payloadOf({ ...NO_ADDRESS, client_random: RANDOM })).toMatchObject({ src: CLIENT, dst: SERVER, endpoints_synthetic: true });
+    expect(payloadOf({ ...NO_ADDRESS, client_random: RANDOM, function: 'SSL_read' })).toMatchObject({ src: SERVER, dst: CLIENT, endpoints_synthetic: true });
+    expect(payloadOf({ ...NO_ADDRESS, client_random: 'cd'.repeat(32) }).src).not.toBe(CLIENT);
+  });
+
+  it('falls back to a usable ssl_session_id', () => {
+    const first = payloadOf({ ...NO_ADDRESS, ssl_session_id: 's1' });
+    expect(first.endpoints_synthetic).toBe(true);
+    expect(payloadOf({ ...NO_ADDRESS, ssl_session_id: 's1', function: 'SSL_read' })).toMatchObject({ src: first.dst, dst: first.src });
+    expect(payloadOf({ ...NO_ADDRESS, ssl_session_id: 's2' }).src).not.toBe(first.src);
+  });
+
+  it.each([[undefined], [null], [''], [0], ['0000']])('keeps the unspecified endpoints without any connection id (%j)', (ssl_session_id) => {
+    const payload = payloadOf({ ...NO_ADDRESS, ssl_session_id });
+    expect(payload).toMatchObject({ src: '0.0.0.0:0', dst: '0.0.0.0:0' });
+    expect(payload).not.toHaveProperty('endpoints_synthetic');
+  });
+
+  it('keeps the OHTTP plaintext bytes, bounded like datalog records', () => {
+    const message = { contentType: 'ohttp_plaintext', direction: 'request', source: 'nss', protocol: 'ohttp' };
+    expect(capture.handleSend(message, BYTES)).toEqual({
+      type: 'fritap_event',
+      payload: { ...message, length: 5, hex: BYTES.toString('hex'), utf8_preview: 'hello', truncated: false },
+    });
+    const big = payloadOf(message, Buffer.alloc(1000, 0x41));
+    expect(big).toMatchObject({ length: 1000, truncated: true });
+    expect((big.hex as string).length).toBe(MAX_RECORD_HEX_BYTES * 2);
+    expect(capture.handleSend(message, null)?.payload).toEqual(message);
+  });
+
+  it('turns request_context into its own record kind', () => {
+    const fields = { event: 'start', req_id: 'rc-1', url: 'https://example.com/', method: 'GET', frames: ['a.b.c'], protocol: 'tls' };
+    expect(capture.handleSend({ contentType: 'request_context', ...fields }, null)).toEqual({ type: 'fritap_request_context', payload: fields });
+  });
+});
+
+describe('pcap of address-less records', () => {
+  it('writes both directions of a connection as one synthetic stream', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fritap-syn-')), 'out.pcap');
+    const capture = new FritapCapture({ pcapPath: file });
+    const message = { contentType: 'datalog', client_random: 'ab'.repeat(32) };
+    capture.handleSend({ ...message, function: 'SSL_write' }, BYTES);
+    capture.handleSend({ ...message, function: 'SSL_read' }, BYTES);
+    capture.close();
+    const pcap = fs.readFileSync(file);
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    const addresses = (packet: number) => [pcap.subarray(packet + 12, packet + 16).join('.'), pcap.subarray(packet + 16, packet + 20).join('.')];
+    const first = 24 + 16;
+    const second = first + 20 + 20 + BYTES.length + 16;
+    expect(addresses(first)).toEqual(['198.18.106.78', '198.19.42.252']);
+    expect(addresses(second)).toEqual(['198.19.42.252', '198.18.106.78']);
   });
 });

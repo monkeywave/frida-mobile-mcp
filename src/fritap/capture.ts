@@ -6,6 +6,7 @@ import { closeSync, openSync, writeSync } from 'node:fs';
 import { resolveRecordDirection, type RecordDirection } from './direction.js';
 import { resolveRecordLibrary } from './library-family.js';
 import { endpointsFromDatalog, PcapWriter } from './pcap-writer.js';
+import { normaliseClientRandom, syntheticEndpoints } from './synthetic-endpoints.js';
 import { log } from '../helpers/logger.js';
 
 /** Max bytes of a plaintext record kept as hex in the message buffer. */
@@ -20,6 +21,7 @@ export type FritapMessageType =
   | 'fritap_event'
   | 'fritap_caller_stack'
   | 'fritap_platform_report'
+  | 'fritap_request_context'
   | 'fritap_error';
 
 /** Library key for records with neither an agent `library` nor a known hooked function label. */
@@ -99,13 +101,16 @@ export class FritapCapture {
         return { type: 'fritap_caller_stack', payload: withoutContentType(payload) };
       case 'platform_report':
         return { type: 'fritap_platform_report', payload: withoutContentType(payload) };
+      case 'request_context':
+        return { type: 'fritap_request_context', payload: withoutContentType(payload) };
       case 'hook_breadcrumb':
         // Init-stage breadcrumbs duplicate the "[init] stage:" console lines; keep the buffer readable.
         return null;
       case undefined:
         return null;
       default:
-        return { type: 'fritap_event', payload };
+        // e.g. ohttp_plaintext: the decrypted bytes travel as message data, not in the payload.
+        return { type: 'fritap_event', payload: data?.length ? { ...payload, ...describeBytes(data) } : payload };
     }
   }
 
@@ -136,9 +141,12 @@ export class FritapCapture {
 
   private handleDatalog(payload: Record<string, unknown>, data: Buffer | null): FritapRecord | null {
     const bytes = data ?? Buffer.alloc(0);
-    const endpoints = endpointsFromDatalog(payload);
     const fn = typeof payload.function === 'string' ? payload.function : '';
     const direction = resolveRecordDirection(fn, payload.direction);
+    const reported = endpointsFromDatalog(payload);
+    const synthetic = syntheticEndpoints(payload, reported, direction);
+    const endpoints = synthetic ?? reported;
+    const clientRandom = normaliseClientRandom(payload.client_random);
     const resolved = resolveRecordLibrary(payload.library, fn);
     const library = resolved?.source === 'agent' ? resolved.name : null;
     const libraryFamily = resolved?.source === 'function' ? resolved.name : null;
@@ -159,11 +167,11 @@ export class FritapCapture {
         src: `${endpoints.srcAddr}:${endpoints.srcPort}`,
         dst: `${endpoints.dstAddr}:${endpoints.dstPort}`,
         transport: endpoints.transport,
+        ...(synthetic ? { endpoints_synthetic: true } : {}),
         ssl_session_id: payload.ssl_session_id ?? null,
-        length: bytes.length,
-        hex: bytes.subarray(0, MAX_RECORD_HEX_BYTES).toString('hex'),
-        utf8_preview: utf8Preview(bytes),
-        truncated: bytes.length > MAX_RECORD_HEX_BYTES,
+        ...(clientRandom ? { client_random: clientRandom } : {}),
+        ...(isStreamId(payload.stream_id) ? { stream_id: payload.stream_id } : {}),
+        ...describeBytes(bytes),
       },
     };
   }
@@ -189,6 +197,21 @@ export class FritapCapture {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** QUIC stream id; 0 is a valid id. Agents send a number, or a string for 64-bit values. */
+function isStreamId(value: unknown): value is number | string {
+  return typeof value === 'number' || (typeof value === 'string' && value !== '');
+}
+
+/** The bounded view of plaintext bytes kept in the message buffer. */
+function describeBytes(bytes: Buffer): Record<string, unknown> {
+  return {
+    length: bytes.length,
+    hex: bytes.subarray(0, MAX_RECORD_HEX_BYTES).toString('hex'),
+    utf8_preview: utf8Preview(bytes),
+    truncated: bytes.length > MAX_RECORD_HEX_BYTES,
+  };
 }
 
 function withoutContentType(payload: Record<string, unknown>): Record<string, unknown> {

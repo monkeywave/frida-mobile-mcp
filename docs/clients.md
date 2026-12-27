@@ -422,8 +422,8 @@ FRIDA_MCP_SCHEMA_PROFILE=compact             # short descriptions; core + compac
 | `FRIDA_MCP_EVIDENCE` | `1` | `0` stops persisting tool results to the evidence store; same as config `evidence.enabled` |
 | `FRIDA_MCP_EVIDENCE_PATH` | `~/.config/frida-mobile-mcp/evidence` | Evidence store directory (`YYYY-MM-DD/<evidence_id>.json` plus `index.jsonl`, mode 0600); same as config `evidence.path` |
 | `FRIDA_MCP_EVIDENCE_MAX_MB` | `200` | Size cap of the evidence store in MB, oldest records pruned first; same as config `evidence.maxMb` |
-| `FRITAP_VERSION` | friTap release tag to download when no local agent is found (default v2.5.2) |
-| `FRITAP_AGENT_SHA256` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag. v2.5.2 is pinned built in; unpinned tags download with a warning. Not applied to `FRITAP_AGENT_PATH` or pip-installed agents |
+| `FRITAP_VERSION` | friTap release tag to download when no local agent is found (default v2.6.5; v2.7.2 also works but bundles frida-java-bridge 7.1.0, which can crash the app after detaching) |
+| `FRITAP_AGENT_SHA256` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag. v2.5.2, v2.6.5 and v2.7.2 are pinned built in; unpinned tags download with a warning. Not applied to `FRITAP_AGENT_PATH` or pip-installed agents |
 | `FRITAP_AGENT_PATH` | Path to a friTap fritap_agent.js bundle for capture_tls (otherwise the installed friTap Python package or a pinned download is used) |
 | `FRIDA_MCP_COMPILER_PROJECT_DIR` | Cache directory for the frida.Compiler project used to compile ES module scripts |
 | `FRIDA_MCP_BRIDGES_DIR` | Directory with prebuilt Java/ObjC bridge bundles (defaults to dist/bridges inside the package) |

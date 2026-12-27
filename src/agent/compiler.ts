@@ -40,7 +40,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log } from '../helpers/logger.js';
 import { ScriptError } from '../helpers/errors.js';
-import { skipJavaBridgeThreadDetach, type JavaBridgePatchStatus } from './java-bridge-patch.js';
+import { replaceClassInitProbe, skipJavaBridgeThreadDetach, type JavaBridgePatchStatus } from './java-bridge-patch.js';
 
 export type CompilerTypeCheck = 'full' | 'none';
 export type CompilerLanguage = 'auto' | 'ts' | 'js';
@@ -261,8 +261,9 @@ function needsLocalInstall(projectRoot: string, name: string, sourceDir: string)
 /**
  * Apply the multi-script unload workaround (see java-bridge-patch.ts) to the project's own copy
  * of frida-java-bridge. Idempotent; refuses to write through a symlink so the shared original is
- * never modified, and warns when upstream no longer contains the expected pattern. Exported as a
- * test hook.
+ * never modified, and warns when upstream no longer contains the expected pattern. Also replaces
+ * the class-init probe of bridge 7.1.0; the returned status is the unload workaround's. Exported as
+ * a test hook.
  */
 export function patchProjectJavaBridge(projectRoot: string): JavaBridgePatchStatus | 'skipped' {
   const packageDir = path.join(projectRoot, 'node_modules', JAVA_BRIDGE_PACKAGE);
@@ -271,6 +272,7 @@ export function patchProjectJavaBridge(projectRoot: string): JavaBridgePatchStat
     log('warn', `${JAVA_BRIDGE_PACKAGE} in ${projectRoot} is not a patchable copy; multi-script unload may crash`);
     return 'skipped';
   }
+  patchProjectClassInitProbe(path.join(packageDir, 'lib', 'android.js'));
   if (fileFingerprint(indexFile) === patchedIndexFingerprints.get(indexFile)) return 'already-patched';
   const result = skipJavaBridgeThreadDetach(readFileSync(indexFile, 'utf8'));
   if (result.status === 'patched') writeFileSync(indexFile, result.source);
@@ -280,6 +282,13 @@ export function patchProjectJavaBridge(projectRoot: string): JavaBridgePatchStat
     patchedIndexFingerprints.set(indexFile, fileFingerprint(indexFile));
   }
   return result.status;
+}
+
+/** Replace the crashing class-init probe (bridge 7.1.0) in the project copy; other versions have none. */
+function patchProjectClassInitProbe(androidFile: string): void {
+  if (!existsSync(androidFile)) return;
+  const result = replaceClassInitProbe(readFileSync(androidFile, 'utf8'));
+  if (result.status === 'patched') writeFileSync(androidFile, result.source);
 }
 
 /** index.js files already carrying the workaround, by size+mtime, so an untouched copy is not re-read. */

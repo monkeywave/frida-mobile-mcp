@@ -1,5 +1,8 @@
 /**
- * Workaround for frida-java-bridge 7.0.13 with several scripts in one process.
+ * Two independent source patches for frida-java-bridge, each with its own status:
+ * {@link skipJavaBridgeThreadDetach} (all versions) and {@link replaceClassInitProbe} (7.1.0 only).
+ *
+ * 1. Workaround for frida-java-bridge 7.0.13 with several scripts in one process.
  *
  * Each script has its own bridge instance. On unload, `Script.bindWeak(runtime, ...)` runs
  * `runtime._dispose()`, which (1) reverts the script's method hooks and global ART patches
@@ -14,9 +17,15 @@
  * at freed trampolines and crashes the app on the next call). The JS thread is a Frida-owned
  * thread; ART detaches it on thread exit, so leaving it attached is harmless.
  *
+ * 2. Class-init probe of frida-java-bridge 7.1.0 (bundled in friTap v2.7.2). `ensureClassInitialized`
+ * in lib/android.js looks up a field that does not exist, `env.getFieldId(classRef, "x", "Z")`, only
+ * for its side effect of initializing the class. On Android 16 QPR2 / 17 that lookup crashes the app
+ * for array classes (frida-packages/frida-java-bridge#422). GetMethodID initializes the class the
+ * same way, and every class, arrays included, has `hashCode()I`, so the lookup succeeds.
+ *
  * Consumers: build/bundle-bridges.mjs (classic bundle, rollup transform on index.js; plain Node,
  * runs before tsc, so it transpiles this file on the fly), the ESM compile path (compiler.ts,
- * patches the project copy of index.js) and the friTap agent (agent-loader.ts, a frida-compile
+ * patches the project copy of the package) and the friTap agent (agent-loader.ts, a frida-compile
  * bundle patched in memory via {@link patchJavaBridgeInCompiledBundle}).
  * Keep this module self-contained: no imports, so the build script can load it standalone.
  */
@@ -55,22 +64,54 @@ function patchResult(source: string, status: JavaBridgePatchStatus): JavaBridgeP
   return { source, patched: status !== 'pattern-not-found', status };
 }
 
+export const CLASS_INIT_PROBE_MARKER = '/* frida-mobile-mcp: safe class-init probe (frida-java-bridge#422) */';
+/**
+ * `env.getFieldId(classRef, "x", "Z"); env.exceptionClear()`: any identifiers and quote style. The
+ * exceptionClear() on the same object is required, so a genuine lookup of a field "x" is not touched.
+ */
+const CLASS_INIT_PROBE_PATTERN =
+  /(?<![\w$.])([\w$]+)\.getFieldId\(\s*([\w$]+)\s*,\s*(["'`])x\3\s*,\s*(["'`])Z\4\s*\)(?=\s*[;,]?\s*\1\.exceptionClear\(\s*\))/g;
+
+/**
+ * Replace the crashing class-init probe of frida-java-bridge 7.1.0. Works on lib/android.js and on
+ * bundles that inline it. Idempotent. 'pattern-not-found' is the normal outcome for every bridge
+ * version without the probe (e.g. 7.0.13), so callers must not warn about it.
+ */
+export function replaceClassInitProbe(source: string): JavaBridgePatchResult {
+  const patched = source.replace(CLASS_INIT_PROBE_PATTERN, (_m, env: string, classRef: string) =>
+    `${CLASS_INIT_PROBE_MARKER} ${env}.getMethodId(${classRef}, "hashCode", "()I")`);
+  if (patched !== source) return patchResult(patched, 'patched');
+  return patchResult(source, source.includes(CLASS_INIT_PROBE_MARKER) ? 'already-patched' : 'pattern-not-found');
+}
+
+/** Result for a whole bundle: `status`/`patched` describe the thread-detach patch only. */
+export interface JavaBridgeBundlePatchResult extends JavaBridgePatchResult {
+  /** Outcome of {@link replaceClassInitProbe}; absent when the bundled bridge has no such probe. */
+  classInitProbe?: Exclude<JavaBridgePatchStatus, 'pattern-not-found'>;
+}
+
 const BUNDLE_MAGIC = '📦\n';
 const BUNDLE_SEPARATOR = '\n✄\n';
 
 /**
- * Apply {@link skipJavaBridgeThreadDetach} to every module of a frida-compile bundle
- * (`📦\n<bytes> <path>\n...✄\n<module>\n✄\n<module>`) and rewrite the byte sizes in the header.
- * Status is 'pattern-not-found' when the bundle cannot be parsed or no module contains the bridge.
+ * Apply {@link skipJavaBridgeThreadDetach} and {@link replaceClassInitProbe} to every module of a
+ * frida-compile bundle (`📦\n<bytes> <path>\n...✄\n<module>\n✄\n<module>`) and rewrite the byte sizes
+ * in the header. The patches are independent: `status` stays 'pattern-not-found' when the bundle
+ * cannot be parsed or has no VM.dispose call, even if the class-init probe was replaced.
  */
-export function patchJavaBridgeInCompiledBundle(bundle: string): JavaBridgePatchResult {
+export function patchJavaBridgeInCompiledBundle(bundle: string): JavaBridgeBundlePatchResult {
   const parsed = parseCompiledBundle(bundle);
   if (!parsed) return patchResult(bundle, 'pattern-not-found');
-  const results = parsed.modules.map((m) => skipJavaBridgeThreadDetach(m.contents));
-  const status = bundleStatus(results);
-  if (status !== 'patched') return patchResult(bundle, status);
-  const modules = parsed.modules.map((m, i) => ({ path: m.path, contents: results[i].source }));
-  return patchResult(serializeCompiledBundle(modules), status);
+  const detach = parsed.modules.map((m) => skipJavaBridgeThreadDetach(m.contents));
+  const probe = detach.map((r) => replaceClassInitProbe(r.source));
+  const status = bundleStatus(detach);
+  const classInitProbe = bundleStatus(probe);
+  const changed = status === 'patched' || classInitProbe === 'patched';
+  const modules = parsed.modules.map((m, i) => ({ path: m.path, contents: probe[i].source }));
+  return {
+    ...patchResult(changed ? serializeCompiledBundle(modules) : bundle, status),
+    ...(classInitProbe === 'pattern-not-found' ? {} : { classInitProbe }),
+  };
 }
 
 function bundleStatus(results: JavaBridgePatchResult[]): JavaBridgePatchStatus {

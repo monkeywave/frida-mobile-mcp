@@ -45,6 +45,8 @@ import {
   shouldRetrySuspendedStart,
   type TargetObservation,
 } from './start-recovery.js';
+import { agentReportsReady, awaitAgentReady, watchAgentReady } from './agent-ready.js';
+import { patternsForAgent } from './default-patterns.js';
 
 export const FRITAP_SCRIPT_NAME = 'fritap';
 const INITIAL_OUTPUT_WAIT_MS = 2_000;
@@ -52,6 +54,8 @@ const MAX_INITIAL_MESSAGES = 20;
 const MAX_DURATION_SECONDS = 600;
 /** How long a spawned target must survive the start (and how long a failed start waits for the detach signal). */
 const LIVENESS_GRACE_MS = 1_000;
+/** How long a stop waits for script.unload() before the capture is closed anyway. */
+const UNLOAD_TIMEOUT_MS = 5_000;
 
 /** How a spawned target is started: resumed after friTap is loaded, or right after the attach. */
 export const FRITAP_SPAWN_MODES = ['suspended', 'early_resume'] as const;
@@ -70,6 +74,8 @@ interface ActiveCapture {
   script: frida.Script;
   capture: FritapCapture;
   timer?: NodeJS.Timeout;
+  /** Set while stopFritapCapture runs, so concurrent stops share one teardown. */
+  stopping?: Promise<void>;
 }
 
 const activeCaptures = new Map<string, ActiveCapture>();
@@ -299,14 +305,16 @@ function attemptObservation(attempt: StartAttempt): TargetObservation {
 }
 
 /**
- * One capture attempt. suspended: spawn -> attach -> load -> resume. early_resume: spawn -> attach
- * -> resume -> load. attach: attach (a not-running target is spawned and resumed after the load).
+ * One capture attempt. suspended: spawn -> attach -> load -> agent_ready (agents that send it) ->
+ * resume. early_resume: spawn -> attach -> resume -> load. attach: attach (a not-running target is
+ * spawned and resumed after the load).
  * A target we spawned must still be alive LIVENESS_GRACE_MS after the start (PROCESS_TERMINATED
  * otherwise). On failure the target is observed (for the retry decision) and only what this attempt
  * created is torn down (see abortStart): a reused session keeps its other scripts.
  */
 async function startCapture(context: CaptureContext, mode: CaptureStartMode, attempt: StartAttempt): Promise<StartedCapture> {
   const { deviceManager, args, agent, fullCapture } = context;
+  const startedAt = Date.now();
   const { sessionEntry, fridaDevice, needsResume, isNew } = await getOrCreateSession(deviceManager, {
     target: args.target,
     device: args.device,
@@ -327,10 +335,16 @@ async function startCapture(context: CaptureContext, mode: CaptureStartMode, att
     // spawn-time integrity scan) and the pairip_safe hook delay (8 s after load vs 1.5 s on attach).
     // early_resume still spawned the app and loads friTap within its first moments, inside that
     // window, so it stays true; only an attach to an already-running process passes false.
-    const options = agentOptionsFromArgs(args, fullCapture, needsResume);
-    const { script, scriptId } = await loadFritapScript(sessionEntry, agent, options, capture, initial, attempt);
+    const options = {
+      ...agentOptionsFromArgs(args, fullCapture, needsResume),
+      patterns: patternsForAgent(agent.defaultPatterns, args.patterns),
+    };
+    const { script, scriptId, ready } = await loadFritapScript(sessionEntry, agent, options, capture, initial, attempt);
     const abi = await readFritapAbiVersion(script);
-    if (needsResume && !resumeBeforeLoad) await resumeTarget(fridaDevice, sessionEntry.pid);
+    if (needsResume && !resumeBeforeLoad) {
+      if (ready) await awaitAgentReady(ready, startedAt);
+      await resumeTarget(fridaDevice, sessionEntry.pid);
+    }
     if (needsResume) await assertSpawnedTargetAlive(context, fridaDevice, sessionEntry, attempt);
     return { sessionEntry, scriptId, script, abi, capture, initial };
   } catch (err) {
@@ -388,7 +402,10 @@ async function resumeTarget(device: frida.Device, pid: number): Promise<void> {
   await withTimeout((c) => device.resume(pid, c), `resume(${pid})`);
 }
 
-/** Create, register, configure and load the friTap agent script. */
+/**
+ * Create, register, configure and load the friTap agent script. `ready` settles when the agent
+ * reports its hooks installed; null for agents that never do (friTap v2.6.5 and older).
+ */
 async function loadFritapScript(
   sessionEntry: SessionEntry,
   agent: LocatedFritapAgent,
@@ -396,7 +413,7 @@ async function loadFritapScript(
   capture: FritapCapture,
   initial: FritapRecord[],
   attempt: StartAttempt = {}
-): Promise<{ script: frida.Script; scriptId: string }> {
+): Promise<{ script: frida.Script; scriptId: string; ready: ReturnType<typeof watchAgentReady> | null }> {
   const script = await createAgentScript(sessionEntry.session, {
     sessionEntry: sessionEntry,
     source: agent.source,
@@ -410,13 +427,14 @@ async function loadFritapScript(
   attempt.scriptId = scriptId;
   attempt.script = script;
   const handshake = configureFritapAgent(script, options);
+  const ready = agentReportsReady(agent.source) ? watchAgentReady(script) : null;
   connectMessageSink(sessionEntry, scriptId, script, capture, initial);
   // Keep agent console.* out of stdout (the stdio JSON-RPC channel); the bespoke
   // capture/handshake message protocol above stays as-is.
   attachScriptLogHandler(script, sessionEntry.id, scriptId);
   await script.load();
   log('info', `friTap agent ${agent.version} loaded (handshake: ${handshake.answered.join(',') || 'none'})`);
-  return { script, scriptId };
+  return { script, scriptId, ready };
 }
 
 function registerScript(sessionEntry: SessionEntry, scriptId: string, script: frida.Script): void {
@@ -469,16 +487,42 @@ export function trackCapture(sessionId: string, scriptId: string, script: frida.
   activeCaptures.set(scriptId, entry);
 }
 
-/** Release friTap's hooks, unload the script and close the files; safe to call twice. */
+/**
+ * Release friTap's hooks, unload the script, then close the files and store the final stats. The
+ * agent flushes held records (QUIC) while it detaches, so the sinks stay open until the script is
+ * gone. Safe to call repeatedly: concurrent calls wait for the same teardown. Never rejects.
+ */
 export async function stopFritapCapture(scriptId: string): Promise<void> {
   const entry = activeCaptures.get(scriptId);
   if (!entry) return;
-  finishCapture(scriptId);
-  await gracefulDetachFritap(entry.script);
-  try { await entry.script.unload(); } catch { /* already unloaded */ }
-  getState().getSession(entry.sessionId)?.scripts.delete(scriptId);
+  entry.stopping ??= tearDownCapture(entry);
+  await entry.stopping;
 }
 
+/** Both agent calls are bounded, so a hung target cannot keep the capture open. */
+async function tearDownCapture(entry: ActiveCapture): Promise<void> {
+  if (entry.timer) clearTimeout(entry.timer);
+  try {
+    await gracefulDetachFritap(entry.script);
+    await unloadWithin(entry.script, UNLOAD_TIMEOUT_MS);
+  } catch (err) {
+    log('debug', `friTap script ${entry.scriptId} unload failed (already unloaded?): ${String(err)}`);
+  } finally {
+    // No-op when the script's destroyed signal (unload, session loss) already finished the capture.
+    finishCapture(entry.scriptId);
+    getState().getSession(entry.sessionId)?.scripts.delete(entry.scriptId);
+  }
+}
+
+async function unloadWithin(script: frida.Script, timeoutMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`unload timed out after ${timeoutMs} ms`)), timeoutMs);
+  });
+  await Promise.race([script.unload(), timeout]).finally(() => clearTimeout(timer));
+}
+
+/** Close the files and store the final stats, once per capture. */
 function finishCapture(scriptId: string): void {
   const entry = activeCaptures.get(scriptId);
   if (!entry) return;
@@ -517,8 +561,8 @@ export function takeFinalFritapStats(sessionId: string, scriptIds?: readonly str
 
 /**
  * Teardown unloader for unloadScriptsNewestFirst: a running friTap capture is stopped through
- * stopFritapCapture (graceful detach, files closed, final stats recorded); any other script is
- * just unloaded.
+ * stopFritapCapture (graceful detach, unload, files closed, final stats recorded); any other
+ * script is just unloaded.
  */
 export const unloadScriptForTeardown: ScriptUnloader = async (scriptEntry) => {
   if (activeCaptures.has(scriptEntry.id)) {
@@ -586,6 +630,7 @@ export function buildCaptureResult(
       stats: capture.stats,
       stats_note: FRITAP_STATS_NOTE,
       java_bridge_patch: agent.javaBridgePatch ?? null,
+      java_bridge_class_init_patch: agent.javaBridgeClassInitPatch ?? null,
       warnings: agent.warnings ?? [],
       initial_messages: initial,
       message: `friTap ${agent.version} is running in ${sessionEntry.target} (pid ${sessionEntry.pid}). ` +

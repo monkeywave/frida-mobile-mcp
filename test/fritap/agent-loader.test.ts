@@ -190,6 +190,11 @@ describe('locateFritapAgent', () => {
     expect(PINNED_AGENT_SHA256['v2.5.2']).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('pins the v2.7.2 agent but keeps v2.6.5 as the default', () => {
+    expect(PINNED_AGENT_SHA256['v2.7.2']).toBe('87fced3c6a77215909e2ab55acabc5fba3d2650244a0fb74174c3879c63a595d');
+    expect(DEFAULT_FRITAP_VERSION).toBe('v2.6.5');
+  });
+
   it('pins the v2.6.5 agent (the default tag) by sha256', () => {
     expect(PINNED_AGENT_SHA256['v2.6.5']).toBe('aaacf799749625fa75d2704f2022d57a1e7988615eb61ba1728c7a6dea0997a9');
     expect(PINNED_AGENT_SHA256[DEFAULT_FRITAP_VERSION]).toBeDefined();
@@ -472,6 +477,16 @@ describe('Java bridge multi-script unload workaround', () => {
     expect(result.javaBridgePatch).toBe('pattern-not-found');
     expect(result.source).toBe(VALID_BUNDLE);
     expect(result.warnings).toEqual([FRITAP_JAVA_BRIDGE_PATCH_WARNING]);
+  });
+
+  it('reports the class-init probe patch separately (friTap v2.7.2) without hiding a failed dispose patch', () => {
+    const probe = 'env.getFieldId(classRef, "x", "Z");\n  env.exceptionClear();';
+    const bundle = (module: string) => `📦\n${Buffer.byteLength(module)} /agent/fritap_agent.js\n✄\n${module}`;
+    const both = withJavaBridgePatch(located(bundle(`${probe}\n${BRIDGE_MODULE}`)));
+    expect(both).toMatchObject({ javaBridgePatch: 'patched', javaBridgeClassInitPatch: 'patched', warnings: [] });
+    const probeOnly = withJavaBridgePatch(located(bundle(probe)));
+    expect(probeOnly).toMatchObject({ javaBridgePatch: 'pattern-not-found', javaBridgeClassInitPatch: 'patched', warnings: [FRITAP_JAVA_BRIDGE_PATCH_WARNING] });
+    expect(withJavaBridgePatch(located(BRIDGE_BUNDLE))).not.toHaveProperty('javaBridgeClassInitPatch');
   });
 
   it('verifies the pristine bundle and never mutates the cached file', async () => {

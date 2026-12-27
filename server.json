@@ -231,7 +231,7 @@
         },
         {
           "name": "FRITAP_AGENT_SHA256",
-          "description": "Bare sha256 of the downloaded friTap agent for the selected FRITAP_VERSION tag. v2.6.5 is pinned in the package; set this for other tags.",
+          "description": "Bare sha256 of the downloaded friTap agent for the selected FRITAP_VERSION tag. v2.5.2, v2.6.5 and v2.7.2 are pinned in the package; set this for other tags.",
           "isRequired": false,
           "isSecret": false
         }

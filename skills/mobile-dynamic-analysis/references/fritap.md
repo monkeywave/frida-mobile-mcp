@@ -7,7 +7,8 @@ need to attribute traffic to an SDK.
 Captures TLS session keys and decrypted plaintext from an app using the friTap
 agent, independent of the TLS library (BoringSSL, OpenSSL, NSS, GnuTLS,
 wolfSSL, mbedTLS, Conscrypt, Flutter/Dart, Cronet, ...). The pinned agent is
-friTap v2.6.5; agent ABI 2 and 3 are accepted.
+friTap v2.6.5; agent ABI 2 and 3 are accepted. A pip-installed friTap (e.g.
+2.7.2) takes precedence over the pinned download.
 
 ## Arguments
 
@@ -39,17 +40,26 @@ Output: `session_id`, `script_id`, `agent_version`, `keylog_path`, `hooks`, `spa
 ## Records and stats (read with get_messages)
 
 - `fritap_datalog`: decrypted record, hex dump plus UTF-8 preview, capped per
-  record and by the session buffer.
+  record and by the session buffer. Also has `client_random` (joins the
+  record to its key log line) and `stream_id` (QUIC) when the agent sends them.
+  `endpoints_synthetic: true` marks records without socket addresses: `src`/`dst`
+  are then a stable placeholder pair per connection (`198.18.x.x` client,
+  `198.19.x.x:443` server), never a real peer; do not report them as hosts.
+- `fritap_request_context` (friTap 2.7+, Android; needs `attribute_sdk` and
+  `full_capture`): Cronet/HttpEngine/WebView request events (`event`, `req_id`,
+  `url`, `method`, `frames`, `status`, ...). No connection id: match by URL and time.
+- `fritap_event` with `contentType: "ohttp_plaintext"`: decrypted OHTTP message
+  (`direction`, `source`, plus `length`/`hex`/`utf8_preview`/`truncated`).
 - `fritap_caller_stack`: backtrace per connection (needs `attribute_sdk`);
   group traffic by it into first-party vs third-party SDK.
 - `fritap_platform_report`: platform branch detected by friTap (always emitted
   by `probe: true`).
 - `stats.per_library`: per TLS library, what carried traffic and which hooked
-  libraries stayed idle. Keyed by the agent's `library` when it sends one (QUIC),
-  else by the library family of the hooked function (`SSL_read` ->
+  libraries stayed idle. Keyed by the agent's `library` when it sends one (QUIC;
+  most records with 2.7+), else by the library family of the hooked function (`SSL_read` ->
   `openssl/boringssl`, `PR_Read` -> `nss`, ...; also `library_family` on each
-  `fritap_datalog`); friTap does not report which module (e.g. Conscrypt
-  `libssl.so` vs Cronet) a record came from. Traffic without keys is a gap: retry with
+  `fritap_datalog`); v2.6.5 does not report which module (e.g. Conscrypt
+  `libssl.so` vs Cronet) such a record came from. Traffic without keys is a gap: retry with
   `library_scan` or `patterns`/`offsets`.
 
 ## Key log, plaintext, pcap
@@ -76,7 +86,11 @@ Order: `FRITAP_AGENT_PATH` env -> installed `friTap` Python package
 (`fritap_agent.js` next to `friTap/__init__.py`) -> cached download
 `~/.config/frida-mobile-mcp/fritap/<version>/fritap_agent.js` fetched from
 `https://raw.githubusercontent.com/fkie-cad/friTap/<tag>/friTap/fritap_agent.js`
-(default tag `v2.6.5`; `FRITAP_VERSION` pins another tag).
+(default tag `v2.6.5`; `FRITAP_VERSION` pins another tag). v2.7.2 is checksum-pinned
+too, but bundles frida-java-bridge 7.1.0, which can crash the app after detaching.
+
+An agent from the pip package also gets friTap's shipped `patterns/default_*.json`,
+with your `patterns` merged on top.
 
 Error `FRITAP_AGENT_UNAVAILABLE`: run `pip install friTap`, or set
 `FRITAP_AGENT_PATH=/path/to/fritap_agent.js`, or allow the download.
@@ -89,7 +103,8 @@ Wireshark alongside a device-side capture (`tcpdump`, `androidtcpdump`) ->
 `stop_instrumentation`.
 
 The `capture_tls` result carries `stats_note` (counts are a snapshot and keep
-growing), `warnings` and `java_bridge_patch`. Final stats including
+growing), `warnings`, `java_bridge_patch` and `java_bridge_class_init_patch`
+(null when the agent's Java bridge does not need it). Final stats including
 `per_library` come back once as `fritap_captures[]` from `stop_instrumentation`,
 `unload_script` or `detach_session`. A capture that ended on its own
 (`duration_seconds` expired, or the app exited and took the session with it)

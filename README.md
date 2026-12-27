@@ -259,7 +259,7 @@ Config file `~/.config/frida-mobile-mcp/config.json` (merged over defaults, then
 | `FRIDA_MCP_COMPILER_PROJECT_DIR` | `$TMPDIR/frida-mobile-mcp/compiler-project` | Project dir the Frida Compiler uses for ES module scripts |
 | `FRITAP_AGENT_PATH` | unset | Path to a `fritap_agent.js` bundle for `capture_tls` |
 | `FRITAP_VERSION` | `v2.6.5` | friTap tag to download when no local agent is found |
-| `FRITAP_AGENT_SHA256` | pinned for `v2.6.5` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag; a mismatch refuses the bundle |
+| `FRITAP_AGENT_SHA256` | pinned for `v2.5.2`, `v2.6.5`, `v2.7.2` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag; a mismatch refuses the bundle |
 
 ## Security guardrails
 

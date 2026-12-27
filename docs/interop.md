@@ -252,6 +252,19 @@ Session stats include `per_library` counters. Compatible with friTap agent ABI 2
 - Plaintext records are buffered into session messages. Read them with
   `get_messages({ session_id })`; each has type `fritap_datalog` with a hex
   dump and a UTF-8 preview, capped per record and by `maxMessageBuffer`.
+  `client_random` (joins a record to its key log line) and `stream_id` (QUIC)
+  are included when the agent sends them (more often with friTap 2.7+).
+- Records without socket addresses get a stable synthetic `src`/`dst` per
+  connection (client `198.18.x.x`, server `198.19.x.x:443`, derived from
+  `client_random`, else `ssl_session_id`) and `endpoints_synthetic: true`. The
+  pcap uses the same pair. Never treat these as real peers.
+- `fritap_request_context` (friTap 2.7+, Android, needs `attribute_sdk` and
+  `full_capture`): one Cronet/HttpEngine/WebView request event with `event`,
+  `req_id`, `url`, `method`, `frames`, `status`, ... It has no connection id;
+  match it to records by URL and time.
+- OHTTP plaintext arrives as `fritap_event` with `contentType:
+  "ohttp_plaintext"`, `direction`, `source` and the same `length`, `hex`,
+  `utf8_preview` and `truncated` fields as a `fritap_datalog` record.
 - Full pcap writing with proper TCP/IP framing needs the friTap Python CLI:
   `fritap -m -p out.pcap -k keys.log -s com.example.app`. The MCP tool writes
   only a best-effort pcap of decrypted records and only when `pcap_path` is set.
@@ -266,6 +279,10 @@ Agent discovery order:
    `https://raw.githubusercontent.com/fkie-cad/friTap/<tag>/friTap/fritap_agent.js`.
    The default tag is `v2.6.5` (agent ABI 2 and 3 are accepted); `FRITAP_VERSION` overrides it; the download
    happens only when `allow_download` is true.
+
+With the pip package (2), friTap's shipped `patterns/default_*.json` are sent to
+the agent as in friTap's own CLI, with your `patterns` merged on top. The other
+sources have no such files and send only your `patterns`.
 
 If none succeeds the tool returns `FRITAP_AGENT_UNAVAILABLE` (category
 `capability`) with the remediation `pip install friTap` or

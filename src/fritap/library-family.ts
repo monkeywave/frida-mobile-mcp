@@ -1,12 +1,13 @@
 /**
  * TLS library attribution of a friTap plaintext record.
  *
- * friTap v2.6.5 sets `library` on datalog payloads only for QUIC records; the SSL_read/SSL_write
- * hooks (OpenSSL/BoringSSL via Conscrypt, NSS, GnuTLS, ...) send just the hooked `function`
- * label. The hooked module is not part of the message, so the library family is derived from
- * that label instead (every family uses its own API names). Exact module names are not guessed
- * from library_detected: several modules of one family are usually loaded (e.g. Conscrypt's
- * libssl.so next to Cronet's stable_cronet_libssl.so), so a guess could misattribute records.
+ * friTap v2.7.x stamps the hooked module as `library` on most records, and that name always wins.
+ * v2.6.5 (the default agent) does so only for QUIC records; its SSL_read/SSL_write hooks
+ * (OpenSSL/BoringSSL via Conscrypt, NSS, GnuTLS, ...) send just the hooked `function` label.
+ * Without a module in the message, the library family is derived from that label instead (every
+ * family uses its own API names). Exact module names are not guessed from library_detected: several
+ * modules of one family are usually loaded (e.g. Conscrypt's libssl.so next to Cronet's
+ * stable_cronet_libssl.so), so a guess could misattribute records.
  */
 import { baseFunctionLabel, memoiseByLabel } from './direction.js';
 
