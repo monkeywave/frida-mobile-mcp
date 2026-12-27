@@ -29,7 +29,7 @@ A server that lets AI agents dynamically instrument and explore mobile apps on A
 - **Observation**: watch_loads (late-loaded libs/classes + anti-Frida probes), trigger_and_wait (do a UI action, then wait for the hooks it fires)
 - **Secret recovery**: find_secrets_in_memory (RC4/AES/ChaCha/key structures in the heap), generate_memory_pattern (turn a found secret into a reusable friTap pattern), monitor_crypto (wide-net crypto-sink hooking)
 - **Reachability**: trace_coverage (covered-vs-cold map), drive_coverage (autonomously tap the UI toward uncovered code)
-- **Security / TLS**: bypass_ssl_pinning, capture_tls
+- **Security / TLS**: bypass_ssl_pinning, capture_tls, find_tls_process (which process of the app does the TLS)
 - **Memory**: read_memory, write_memory, scan_memory
 - **Native analysis** (topic \`native\`): enumerate_modules, enumerate_exports, enumerate_imports, enumerate_symbols, resolve_address, analyze_native_function, dump_module_memory, list_threads
 - **Device / frida-server** (Android, via adb): frida_server_status, frida_server_install, frida_server_start, frida_server_stop — provision and control the device-side frida-server (custom port/name for stealth)
@@ -233,6 +233,15 @@ See docs/interop.md for the full static -> dynamic -> static walkthrough.`,
 - \`anti_root\` — install friTap anti-root hooks (Android)
 - \`duration_seconds\` — 0 keeps running until \`stop_instrumentation\` (max 600)
 - \`allow_download\` (default true) — fetch the pinned friTap agent from GitHub when not installed
+
+## Nothing captured? Find the process first (Android)
+Apps often do their networking in another process (\`com.example.app:remote\`), so a capture of the main process stays empty.
+\`find_tls_process({ target: "com.example.app", duration_seconds: 10 })\` samples the app's processes over adb (root, read-only, attaches to nothing) while you use the app. Then:
+\`capture_tls({ target: "<pid>", spawn: false })\`
+- \`confidence\`: \`high\` = holds a port-443 TCP/QUIC connection and maps a TLS library (\`confirmed\`); \`medium\` = connection only; \`low\` = indirect hints such as a loaded library, which does not prove traffic; \`none\` = nothing seen.
+- \`tls_lib_preloaded:*\` libraries are mapped into every app by zygote and say nothing about this app.
+- \`attributable: false\` (Play services, Chrome, netd, ...) serves many apps; do not report its traffic as the app's.
+- Attaching late gives no keys for connections that are already open: make the app reconnect.
 
 ## Agent discovery
 1. \`FRITAP_AGENT_PATH\` → 2. \`pip install friTap\` (fritap_agent.js in the package) → 3. cached download (\`FRITAP_VERSION\` overrides the tag).

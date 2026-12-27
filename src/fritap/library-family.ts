@@ -50,6 +50,33 @@ function classifyLibraryFamily(functionName: string): string | null {
   return rule ? rule[1] : null;
 }
 
+/**
+ * Library family per TLS module file name, in the same vocabulary as the function labels above.
+ * First match wins (NSS ships `libssl3.so`, OpenSSL `libssl.so.3`). Embedded stacks (Cronet,
+ * WebView/Chromium, Flutter) carry BoringSSL.
+ */
+const FAMILY_BY_MODULE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^lib(?:nss3|ssl3)\.so$/, 'nss'],
+  [/^(?:stable_cronet_)?libssl(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^lib(?:boringssl|ttboringssl|javacrypto|conscrypt)(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^lib(?:[a-z]*cronet|httpengine|monochrome|chrome|flutter)(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^libwebviewchromium\.so$/, 'openssl/boringssl'], // not its _loader / _plat_support helpers
+  [/^libgnutls/, 'gnutls'],
+  [/^libwolfssl/, 'wolfssl'],
+  [/^libmbedtls/, 'mbedtls'],
+  [/^libs2n(?![a-z0-9])/, 's2n'],
+  [/^libmatrixssl/, 'matrixssl'],
+  [/^libquiche/, 'quiche'],
+  [/^libmsquic/, 'msquic'],
+  [/^libneqo/, 'neqo'],
+];
+
+/** Library family of a TLS module file name (e.g. `libssl.so`); null for any other module. */
+export function libraryFamilyFromModule(moduleName: string): string | null {
+  const name = moduleName.toLowerCase();
+  return FAMILY_BY_MODULE.find(([pattern]) => pattern.test(name))?.[1] ?? null;
+}
+
 /** Where a record's library label came from. */
 export type RecordLibrarySource = 'agent' | 'function';
 

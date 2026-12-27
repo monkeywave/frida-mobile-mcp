@@ -74,6 +74,8 @@ export const TOOL_EFFECTS: Record<string, ToolEffects> = {
   export_evidence_bundle: effects({ writesFilesystem: true }),
   export_script: effects({ writesFilesystem: true }),
   find_secrets_in_memory: effects({ executesForeignCode: true, targetDerived: true }),
+  // fixed read-only adb queries (ps, pm list packages, /proc); attaches to nothing
+  find_tls_process: effects({ launchesProcess: true, targetDerived: true }),
   frida_help: effects({}),
   // adb push + chmod of a local binary; no download
   frida_server_install: effects({ launchesProcess: true, writesFilesystem: true, mutatesDevice: true }),

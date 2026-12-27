@@ -78,7 +78,33 @@ Output: `session_id`, `script_id`, `agent_version`, `keylog_path`, `hooks`, `spa
 1. `capture_tls({ target, probe: true })`: reports the platform branch, installs no hooks.
 2. Retry with `no_loader_hook: true`.
 3. For PairIP/anti-tamper apps use `pairip_safe: true` with `spawn: false`.
-4. Still blind to an unknown TLS stack: `library_scan: true`, `default_fd: true`.
+4. Android: `find_tls_process({ target })` shows whether another process does the TLS (next section).
+5. Still blind to an unknown TLS stack: `library_scan: true`, `default_fd: true`.
+
+## Which process? find_tls_process (Android)
+
+Many apps do their networking in a helper process (`com.example.app:remote`), so
+capturing the main process gives nothing. `find_tls_process({ target,
+duration_seconds })` samples `ps`, `/proc/net` and `/proc/<pid>/{fd,maps}` over
+adb as root. It attaches to nothing. Use the app while it runs (default 5 s, max 30).
+
+| Field | Meaning |
+|-------|---------|
+| `role` | `target` (main process), `sibling` (other process of the app), `sdk_sandbox`, `shared_uid` (another package with the same UID), `shared_system` (Play services, Chrome, netd, ...) |
+| `attributable` | `false` for the two shared roles: their traffic cannot be tied to this app |
+| `confidence` | `high`: port-443 TCP/QUIC connection plus a TLS library (`confirmed: true`); `medium`: connection only; `low`: indirect hints (library loaded, other port, UID-level socket); `none` |
+| `tls_samples` | in how many samples the connection was seen |
+| `evidence` | `net:tcp:443`, `net:udp-connected:443`, `tls_lib:<name>`, `tls_lib_preloaded:<name>` (zygote maps it into every app: no evidence), `maps:code_in_apk`, `net:uid-attributed` (no root) |
+
+Next: `capture_tls({ target: "<pid>", spawn: false })`, then make the app
+reconnect, because connections that are already open give no keys. If several
+processes are found, capture each one. WebView does its networking in the app's
+own process; its sandboxed renderers do not network and are not listed.
+Not covered: hand-offs to another ordinary app, connections shorter than the
+sample interval (about 1 s), and non-Android devices.
+
+A capture that ends without any key or record carries `no_tls_seen` in
+`fritap_captures[]`, and the result suggests `find_tls_process`.
 
 ## Agent discovery
 

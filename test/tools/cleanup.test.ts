@@ -7,7 +7,7 @@ import { loadConfig } from '../../src/config.js';
 import type { DeviceManager } from '../../src/device/manager.js';
 import { recordJavaBridgeUsage } from '../../src/agent/script-traits.js';
 import { FritapCapture } from '../../src/fritap/capture.js';
-import { stopFritapCapture, trackCapture } from '../../src/fritap/tool.js';
+import { stopFritapCapture, tlsProcessSearchFor, trackCapture } from '../../src/fritap/tool.js';
 import {
   callJson,
   fakeScript,
@@ -300,6 +300,31 @@ describe('unload ordering for Java-bridge scripts', () => {
       script_id: 'fritap-1',
       stats: { records: 3, per_library: { libssl: { read: 2, write: 1, bytes: 42 } } },
     });
+  });
+
+  it.each([
+    ['no keys', 0, ['find_tls_process']],
+    ['keys', 2, []],
+  ])('stop_instrumentation after a capture with %s suggests %j', async (_name, keylogLines, expected) => {
+    const script = javaScript('fritap-empty', []);
+    const entry = seedSession(getState(), [scriptEntry('fritap-empty', script, 'fritap')]);
+    const capture = new FritapCapture({});
+    trackCapture(SESSION_ID, 'fritap-empty', script as any, capture, 0, tlsProcessSearchFor(entry));
+    capture.stats.keylog_lines = keylogLines;
+
+    const parsed = await callJson(client, 'stop_instrumentation', { session_id: SESSION_ID });
+
+    const searches = parsed.suggested_next.filter((s: Json) => s.tool === 'find_tls_process');
+    expect(searches.map((s: Json) => s.tool)).toEqual(expected);
+    if (expected.length > 0) expect(searches[0].args).toEqual({ target: entry.target, device: entry.deviceId });
+    expect(parsed.result.fritap_captures[0].no_tls_seen !== undefined).toBe(expected.length > 0);
+  });
+
+  it('tlsProcessSearchFor searches by package, else by PID, and only on Android', () => {
+    const base = { pid: 42, deviceId: 'd', platform: 'android' as const };
+    expect(tlsProcessSearchFor({ ...base, target: 'com.example.app:remote' })).toEqual({ target: 'com.example.app:remote', device: 'd' });
+    expect(tlsProcessSearchFor({ ...base, target: 'RC4 Demo' })).toEqual({ target: '42', device: 'd' });
+    expect(tlsProcessSearchFor({ ...base, target: 'com.example.app', platform: 'ios' })).toBeUndefined();
   });
 
   it('unload_script of a friTap capture returns its final stats', async () => {

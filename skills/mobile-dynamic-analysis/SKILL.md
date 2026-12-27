@@ -16,7 +16,7 @@ status/help `get_status`, `frida_help`; discovery `explore_app`, `detect_app_tec
 `search_classes_and_methods`, `describe_class`, `get_app_info`; hooking `hook_method`,
 `hook_function`, `unhook_function`, `trace_method`, `trace_coverage`, `drive_coverage`,
 `trigger_and_wait`, `watch_loads`; crypto/secrets `discover_crypto`, `monitor_crypto`,
-`find_secrets_in_memory`, `generate_memory_pattern`, `capture_tls`, `bypass_ssl_pinning`;
+`find_secrets_in_memory`, `generate_memory_pattern`, `capture_tls`, `find_tls_process`, `bypass_ssl_pinning`;
 scripts `run_prebuilt_script`, `execute_script`, `validate_script`, `unload_script`,
 `eternalize_script`, `save_script`, `list_saved_scripts`, `run_saved_script`, `export_script`,
 `search_recipes`; memory/native `read_memory`, `write_memory`, `scan_memory`,
@@ -136,7 +136,8 @@ library (friTap v2.6.5, agent ABI 2|3). Typical sequence: `capture_tls({ target 
 `mobile_action` -> `get_messages` for `fritap_datalog` -> `stop_instrumentation`. Defaults: `spawn: true`,
 `protocols: ["tls"]`, `duration_seconds: 0` (until stopped). If the app crashes or nothing is captured,
 run `probe: true` first, then `no_loader_hook` or `pairip_safe` (with `spawn: false`). `attribute_sdk: true`
-attributes traffic to SDKs. Error `FRITAP_AGENT_UNAVAILABLE`: `pip install friTap`, set `FRITAP_AGENT_PATH`,
+attributes traffic to SDKs. On Android, `find_tls_process({ target })` shows which process of the app holds
+the TLS connections when the main process captures nothing (root, read-only). Error `FRITAP_AGENT_UNAVAILABLE`: `pip install friTap`, set `FRITAP_AGENT_PATH`,
 or allow the download. All arguments, record kinds, the `tls_traffic_audit` prompt and the hand-off to
 `fritap mcp` are in the [friTap reference](references/fritap.md): read when capturing TLS.
 

@@ -10,6 +10,7 @@ import { log } from '../helpers/logger.js';
 import {
   getActiveFritapCaptures,
   stopFritapCapture,
+  suggestTlsProcessSearch,
   takeFinalFritapStats,
   unloadScriptForTeardown,
   type FinalFritapCapture,
@@ -98,6 +99,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
             [
               { tool: 'get_status', reason: 'Verify cleanup' },
               { tool: 'explore_app', reason: 'Start fresh with a new app' },
+              ...suggestTlsProcessSearch(fritapCaptures),
             ]
           ),
           response_format
@@ -164,6 +166,7 @@ function registerUnloadScriptTool(server: McpServer): void {
             [
               { tool: 'get_status', reason: 'Verify the remaining scripts on the session' },
               { tool: 'get_messages', args: { session_id }, reason: 'Read messages buffered by the other scripts' },
+              ...suggestTlsProcessSearch(fritapCaptures),
             ],
             cascadeLimitations(cascaded)
           ),
@@ -224,7 +227,7 @@ function endedSessionResult(sessionId: string, fritapCaptures: FinalFritapCaptur
       message: `Session ${sessionId} had already ended (e.g. the app exited); returning the final totals of its friTap capture(s).`,
       fritap_captures: fritapCaptures,
     },
-    [{ tool: 'get_status', reason: 'List active sessions' }]
+    [{ tool: 'get_status', reason: 'List active sessions' }, ...suggestTlsProcessSearch(fritapCaptures)]
   );
 }
 
@@ -240,7 +243,7 @@ function endedCaptureResult(sessionId: string, scriptId: string, fritapCaptures:
       message: `friTap capture ${scriptId} had already ended (duration_seconds expiry or app exit); returning its final totals.`,
       fritap_captures: fritapCaptures,
     },
-    [{ tool: 'get_status', reason: 'Verify the remaining sessions and scripts' }]
+    [{ tool: 'get_status', reason: 'Verify the remaining sessions and scripts' }, ...suggestTlsProcessSearch(fritapCaptures)]
   );
 }
 

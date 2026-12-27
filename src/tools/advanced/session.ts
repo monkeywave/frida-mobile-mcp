@@ -3,7 +3,7 @@ import { toolOutputSchema } from '../../helpers/output-schema.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { DeviceManager } from '../../device/manager.js';
 import { getState, unloadScriptsNewestFirst } from '../../state.js';
-import { takeFinalFritapStats, unloadScriptForTeardown } from '../../fritap/tool.js';
+import { suggestTlsProcessSearch, takeFinalFritapStats, unloadScriptForTeardown } from '../../fritap/tool.js';
 import { buildResult, formatToolResponse } from '../../helpers/result-builder.js';
 import { FridaMcpError, wrapFridaError } from '../../helpers/errors.js';
 import { validateProcessTarget } from '../../helpers/sanitize.js';
@@ -211,7 +211,7 @@ export function registerAdvancedSessionTools(server: McpServer, deviceManager: D
         state.removeSession(session_id);
         const fritapCaptures = takeFinalFritapStats(session_id);
         const result = { session_id, status: 'detached', ...(fritapCaptures.length > 0 ? { fritap_captures: fritapCaptures } : {}) };
-        return formatToolResponse(buildResult(result, [{ tool: 'get_status', reason: 'Check state' }]), response_format);
+        return formatToolResponse(buildResult(result, [{ tool: 'get_status', reason: 'Check state' }, ...suggestTlsProcessSearch(fritapCaptures)]), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(err).toErrorResponse(), response_format);
       }

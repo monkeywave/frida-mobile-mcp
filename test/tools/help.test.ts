@@ -100,6 +100,9 @@ describe('frida_help tool', () => {
     expect(helpFileContent).toContain('  tls:');
     expect(helpFileContent).toContain('module+0x');
     expect(helpFileContent).toContain('capture_tls');
+    // The tls topic explains what to do when the main process carries no TLS.
+    expect(helpFileContent).toContain('find_tls_process({ target');
+    expect(helpFileContent).toContain('capture_tls({ target: "<pid>", spawn: false })');
   });
 
   it('covers every registered tool in some topic', async () => {

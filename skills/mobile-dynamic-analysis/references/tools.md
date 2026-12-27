@@ -266,7 +266,8 @@ Registered tools: `get_status`, `frida_help`, `explore_app`,
 `get_device_info`, `list_processes`, `list_applications`,
 `get_frontmost_application`, `spawn_process`, `attach_process`,
 `resume_process`, `kill_process`, `detach_session`, `list_sessions`,
-`capture_tls` (friTap) and `analyze_native_function` (native function analysis
+`capture_tls` (friTap), `find_tls_process` (which process of an Android app
+holds the TLS connections) and `analyze_native_function` (native function analysis
 that returns `module+0xoffset` addresses). Class and load inspection:
 `describe_class` (overloads and hook-ready signatures), `trigger_and_wait`,
 `watch_loads`. Script lifecycle: `unload_script` (drop one script, keep the

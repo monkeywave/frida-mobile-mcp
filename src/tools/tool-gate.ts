@@ -55,6 +55,7 @@ export const CORE_TOOLS: readonly string[] = [
   'scan_memory',
   'bypass_ssl_pinning',
   'capture_tls',
+  'find_tls_process',
   'enumerate_modules',
   'enumerate_exports',
   'hook_function',

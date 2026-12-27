@@ -18,6 +18,7 @@ import {
   type InterceptorOptions,
 } from '../hook.js';
 import { cascadeLimitations, unloadScriptInOrder } from '../cleanup.js';
+import { suggestTlsProcessSearch } from '../../fritap/tool.js';
 
 /**
  * The hook_function target: `target` as given, or `module+0xoff` from native static
@@ -257,7 +258,7 @@ export function registerAdvancedInterceptTools(server: McpServer): void {
           status: 'removed',
           ...(cascaded.length > 0 ? { cascaded_scripts: cascaded } : {}),
           ...(fritapCaptures.length > 0 ? { fritap_captures: fritapCaptures } : {}),
-        }, [{ tool: 'get_status', reason: 'Check remaining hooks' }], cascadeLimitations(cascaded)), response_format);
+        }, [{ tool: 'get_status', reason: 'Check remaining hooks' }, ...suggestTlsProcessSearch(fritapCaptures)], cascadeLimitations(cascaded)), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(err).toErrorResponse(), response_format);
       }

@@ -269,6 +269,12 @@ Session stats include `per_library` counters. Compatible with friTap agent ABI 2
   `fritap -m -p out.pcap -k keys.log -s com.example.app`. The MCP tool writes
   only a best-effort pcap of decrypted records and only when `pcap_path` is set.
 
+When a capture stays empty on Android, another process of the app may do the
+TLS. `find_tls_process({ target: "com.example.app" })` ranks the app's processes
+by open port-443 connections and loaded TLS libraries (root, read-only, attaches
+to nothing); pass the PID it finds to `capture_tls` with `spawn: false`. A
+capture that ends without keys or records reports `no_tls_seen` and suggests it.
+
 Agent discovery order:
 
 1. `FRITAP_AGENT_PATH` environment variable pointing at a `fritap_agent.js`.
@@ -370,7 +376,7 @@ the tool groups it needs.
 |----------|-------------------------------|-------|
 | `core`   | any Frida target (Linux, macOS, Windows, Android, iOS) | devices/processes/sessions (`list_devices`, `select_device`, `spawn_process`, `attach_process`, ...), modules (`enumerate_modules`, `enumerate_exports`, ...), memory (`read_memory`, `write_memory`, `scan_memory`, ...), native hooks (`hook_function`, `resolve_address`, `analyze_native_function`, ...), `hook_method` / `trace_method` / `trace_coverage` incl. native targets, scripts (`execute_script`, `save_script`, ...), evidence (`get_evidence`, `export_evidence_bundle`), `inject_library` |
 | `mobile` | Android / iOS only            | `get_app_info`, `run_prebuilt_script`, `drive_coverage`, `bypass_ssl_pinning`, `mobile_action`, `detect_app_technologies`, `search_recipes`, `frida_server_status`, `frida_server_install`, `frida_server_start`, `frida_server_stop`, `adb_shell`, `adb_logcat`, `adb_pull`, `adb_push`, `adb_forward` |
-| `fritap` | any target friTap supports    | `capture_tls` |
+| `fritap` | any target friTap supports    | `capture_tls`, `find_tls_process` (Android) |
 
 Borderline `core` tools: `describe_class` needs a Java or Objective-C
 runtime (Android, iOS, macOS); `explore_app` returns only the module list on

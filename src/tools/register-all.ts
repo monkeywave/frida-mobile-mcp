@@ -34,6 +34,7 @@ import { registerLibraryTools } from './library.js';
 import { registerEvidenceTools } from './evidence.js';
 import { evidenceWrapHandler } from '../helpers/evidence-hook.js';
 import { registerFritapTool } from '../fritap/tool.js';
+import { registerFindTlsProcessTool } from '../fritap/find-process-tool.js';
 import { registerAdvancedDeviceTools } from './advanced/device.js';
 import { registerAdvancedProcessTools } from './advanced/process.js';
 import { registerAdvancedSessionTools } from './advanced/session.js';
@@ -95,6 +96,7 @@ export function registerTier1Tools(server: McpServer, deviceManager: DeviceManag
   registerMemoryTools(server);
   registerSslTool(server, deviceManager);
   registerFritapTool(server, deviceManager);
+  registerFindTlsProcessTool(server, deviceManager);
   registerMessagesTool(server);
   registerCleanupTool(server);
   registerMobileTool(server);

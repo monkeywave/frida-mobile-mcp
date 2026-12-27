@@ -25,7 +25,8 @@ import { getOrCreateSession, withTimeout } from '../helpers/session-helper.js';
 import { responseFormatSchema } from '../constants.js';
 import { createAgentScript } from '../agent/script-factory.js';
 import { attachScriptLogHandler } from '../helpers/script-sink.js';
-import type { SessionEntry } from '../types.js';
+import { PACKAGE_NAME_PATTERN } from '../tools/app-info.js';
+import type { SessionEntry, SuggestedAction } from '../types.js';
 import {
   configureFritapAgent,
   type FritapAgentOptions,
@@ -73,9 +74,17 @@ interface ActiveCapture {
   scriptId: string;
   script: frida.Script;
   capture: FritapCapture;
+  /** What to look for with find_tls_process when nothing is captured (Android, hooks installed). */
+  processSearch?: TlsProcessSearch;
   timer?: NodeJS.Timeout;
   /** Set while stopFritapCapture runs, so concurrent stops share one teardown. */
   stopping?: Promise<void>;
+}
+
+/** Arguments of a find_tls_process call for a capture's target. */
+export interface TlsProcessSearch {
+  target: string;
+  device: string;
 }
 
 const activeCaptures = new Map<string, ActiveCapture>();
@@ -92,6 +101,8 @@ export interface FinalFritapCapture {
   script_id: string;
   ended_at: string;
   stats: FritapCaptureStats;
+  /** Set when an Android capture ended without a single key or record: another process may do the TLS. */
+  no_tls_seen?: TlsProcessSearch;
 }
 
 /** Ended captures whose final stats were not yet returned to the caller (oldest first, bounded). */
@@ -277,7 +288,7 @@ export async function runCaptureTls(deviceManager: DeviceManager, args: CaptureT
 
   const { started, start } = await startCaptureWithRetry(context, resolveCaptureStartMode(args));
   const { sessionEntry, scriptId, script, abi, capture, initial } = started;
-  trackCapture(sessionEntry.id, scriptId, script, capture, args.duration_seconds);
+  trackCapture(sessionEntry.id, scriptId, script, capture, args.duration_seconds, args.probe ? undefined : tlsProcessSearchFor(sessionEntry));
   await new Promise((resolve) => setTimeout(resolve, runOptions.initialOutputWaitMs ?? INITIAL_OUTPUT_WAIT_MS));
 
   return buildCaptureResult(sessionEntry, scriptId, agent, abi, capture, initial, args, fullCapture, start);
@@ -477,9 +488,29 @@ function connectMessageSink(
   script.destroyed.connect(() => finishCapture(scriptId));
 }
 
+/**
+ * How to search the app's other processes with find_tls_process; undefined where that tool cannot
+ * help (not Android). A target that is no package name (e.g. an app label) is searched by its PID.
+ */
+export function tlsProcessSearchFor(sessionEntry: Pick<SessionEntry, 'target' | 'pid' | 'deviceId' | 'platform'>): TlsProcessSearch | undefined {
+  if (sessionEntry.platform !== 'android') return undefined;
+  const isPackage = PACKAGE_NAME_PATTERN.test(sessionEntry.target.split(':', 1)[0]);
+  return { target: isPackage ? sessionEntry.target : String(sessionEntry.pid), device: sessionEntry.deviceId };
+}
+
+/** `find_tls_process` suggestions for ended captures that saw no TLS at all (one per target). */
+export function suggestTlsProcessSearch(captures: readonly FinalFritapCapture[]): SuggestedAction[] {
+  const searches = new Map(captures.flatMap(({ no_tls_seen: search }) => (search ? [[`${search.device}/${search.target}`, search] as const] : [])));
+  return [...searches.values()].map((search) => ({
+    tool: 'find_tls_process',
+    args: { ...search },
+    reason: 'The capture saw no TLS keys or records; check whether another process of the app does the TLS',
+  }));
+}
+
 /** Exported for tests. */
-export function trackCapture(sessionId: string, scriptId: string, script: frida.Script, capture: FritapCapture, durationSeconds: number): void {
-  const entry: ActiveCapture = { sessionId, scriptId, script, capture };
+export function trackCapture(sessionId: string, scriptId: string, script: frida.Script, capture: FritapCapture, durationSeconds: number, processSearch?: TlsProcessSearch): void {
+  const entry: ActiveCapture = { sessionId, scriptId, script, capture, processSearch };
   if (durationSeconds > 0) {
     entry.timer = setTimeout(() => { void stopFritapCapture(scriptId); }, durationSeconds * 1000);
     entry.timer.unref?.();
@@ -533,11 +564,14 @@ function finishCapture(scriptId: string): void {
 }
 
 function rememberFinalStats(entry: ActiveCapture): void {
+  const { keylog_lines, records } = entry.capture.stats;
+  const sawNoTls = keylog_lines === 0 && records === 0;
   finishedCaptures.set(entry.scriptId, {
     session_id: entry.sessionId,
     script_id: entry.scriptId,
     ended_at: new Date().toISOString(),
     stats: structuredClone(entry.capture.stats),
+    ...(sawNoTls && entry.processSearch ? { no_tls_seen: entry.processSearch } : {}),
   });
   while (finishedCaptures.size > MAX_FINISHED_CAPTURES) {
     finishedCaptures.delete(finishedCaptures.keys().next().value as string);
@@ -610,6 +644,8 @@ export function buildCaptureResult(
     .filter((r) => r.type === 'fritap_console' || r.type === 'fritap_event' || r.type === 'fritap_platform_report')
     .map((r) => (r.type === 'fritap_console' ? String(r.payload.message) : JSON.stringify(r.payload)));
 
+  const processSearch = args.probe ? undefined : tlsProcessSearchFor(sessionEntry);
+
   return buildResult(
     {
       session_id: sessionEntry.id,
@@ -642,6 +678,9 @@ export function buildCaptureResult(
       { tool: 'get_messages', args: { session_id: sessionEntry.id, script_id: scriptId }, reason: 'Read key log lines and plaintext records' },
       { tool: 'mobile_action', args: { action: 'mobile_take_screenshot' }, reason: 'Drive the app to trigger TLS traffic' },
       { tool: 'stop_instrumentation', args: { session_id: sessionEntry.id }, reason: 'Stop the capture and detach' },
+      ...(processSearch
+        ? [{ tool: 'find_tls_process', args: { ...processSearch }, reason: 'Check whether another process of the app does the TLS', condition: 'no keys or records arrive although the app uses the network', priority: 'optional' as const }]
+        : []),
     ],
     { limitations, coverage: { status: 'unknown', note: 'live capture; coverage depends on which TLS library the app uses and the traffic triggered' } }
   );

@@ -26,7 +26,7 @@ describe('tool groups', () => {
     const fritap = lib.toolNamesInGroups(['fritap']);
     expect(core).toContain('hook_method');
     expect(mobile).toEqual(expect.arrayContaining(['adb_shell', 'frida_server_status', 'get_app_info']));
-    expect(fritap).toEqual(['capture_tls']);
+    expect(fritap).toEqual(['capture_tls', 'find_tls_process']);
     const all = [...core, ...mobile, ...fritap];
     expect(new Set(all).size).toBe(all.length);
   });
@@ -52,7 +52,7 @@ describe('tool groups', () => {
     const client = new Client({ name: 'groups-test', version: '0.0.0' });
     await client.connect(clientTransport);
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['capture_tls']);
+    expect(tools.map((t) => t.name)).toEqual(['capture_tls', 'find_tls_process']);
     await client.close();
     await server.close();
   });
@@ -61,7 +61,7 @@ describe('tool groups', () => {
     const core = lib.toolNamesInGroups(['core']);
     for (const name of [
       'get_app_info', 'run_prebuilt_script', 'drive_coverage', 'bypass_ssl_pinning',
-      'mobile_action', 'detect_app_technologies', 'search_recipes', 'capture_tls',
+      'mobile_action', 'detect_app_technologies', 'search_recipes', 'capture_tls', 'find_tls_process',
     ]) {
       expect(core).not.toContain(name);
     }

@@ -10,6 +10,8 @@ vi.mock('frida', () => ({
 import { registerAdvancedSessionTools } from '../../src/tools/advanced/session.js';
 import { initState, getState } from '../../src/state.js';
 import { rateLimiter } from '../../src/helpers/rate-limiter.js';
+import { FritapCapture } from '../../src/fritap/capture.js';
+import { trackCapture } from '../../src/fritap/tool.js';
 import {
   makeMcpHarness,
   callJson,
@@ -292,6 +294,18 @@ describe('advanced session tools', () => {
       await callJson(harness.client, 'detach_session', { session_id: entry.id });
 
       expect(order).toEqual(['third', 'second', 'first']);
+    });
+
+    it('suggests find_tls_process when a friTap capture ended without keys or records', async () => {
+      const script = fakeScript();
+      const entry = seedSession(getState(), [scriptEntry('fritap-empty', script, 'fritap')]);
+      entry.session = makeSession() as any;
+      const search = { target: TARGET, device: entry.deviceId };
+      trackCapture(entry.id, 'fritap-empty', script as any, new FritapCapture({}), 0, search);
+
+      const body = await callJson(harness.client, 'detach_session', { session_id: entry.id });
+
+      expect(body.suggested_next).toContainEqual(expect.objectContaining({ tool: 'find_tls_process', args: search }));
     });
 
     it('reports SESSION_NOT_FOUND for an unknown session', async () => {

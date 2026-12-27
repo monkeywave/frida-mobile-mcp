@@ -5,7 +5,8 @@
  *   (attach/spawn, hooks, tracing, scripts, memory, native analysis, evidence, ...).
  * - `mobile`: Android/iOS-only tools (adb, frida-server management, app ids,
  *   mobile-mcp driving, mobile prebuilt scripts and recipes).
- * - `fritap`: the friTap TLS key extraction / traffic capture tool.
+ * - `fritap`: the friTap TLS key extraction / traffic capture tool and the finder for the
+ *   process to capture.
  */
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { DeviceManager } from '../device/manager.js';
@@ -38,6 +39,7 @@ import { registerRecipesTool } from './recipes.js';
 import { registerLibraryTools } from './library.js';
 import { registerEvidenceTools } from './evidence.js';
 import { registerFritapTool } from '../fritap/tool.js';
+import { registerFindTlsProcessTool } from '../fritap/find-process-tool.js';
 import { registerAdvancedDeviceTools } from './advanced/device.js';
 import { registerAdvancedProcessTools } from './advanced/process.js';
 import { registerAdvancedSessionTools } from './advanced/session.js';
@@ -98,7 +100,7 @@ const MOBILE_REGISTRARS: readonly Registrar[] = [
   (server) => registerAdbTools(server),
 ];
 
-const FRITAP_REGISTRARS: readonly Registrar[] = [registerFritapTool];
+const FRITAP_REGISTRARS: readonly Registrar[] = [registerFritapTool, registerFindTlsProcessTool];
 
 /** The tool registrars of each group. */
 export const TOOL_GROUPS: Readonly<Record<ToolGroup, readonly Registrar[]>> = {

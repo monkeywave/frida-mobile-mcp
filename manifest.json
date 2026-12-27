@@ -175,6 +175,10 @@
       "description": "Capture TLS session keys (NSS key log format) and decrypted plaintext from the target using the friTap agent (OpenSSL/BoringSSL, Conscrypt, NSS, GnuTLS, wolfSSL, mbedTLS, Secure Transport, ...)"
     },
     {
+      "name": "find_tls_process",
+      "description": "Find which process carries an Android app's TLS traffic, without attaching: ranks the app's processes by open port-443 connections and loaded TLS libraries (needs root)"
+    },
+    {
       "name": "get_messages",
       "description": "Retrieve buffered messages from active scripts and hooks"
     },
