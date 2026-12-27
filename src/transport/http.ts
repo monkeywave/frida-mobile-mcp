@@ -3,7 +3,8 @@
  *
  * One `McpServer` is created per MCP session because the SDK only allows a single transport
  * per server, while the Frida state (devices, sessions, hooks) stays process-global. The
- * endpoint is `POST|GET|DELETE /mcp`; `DELETE` with `Mcp-Session-Id` ends a session.
+ * endpoint is `POST|GET|DELETE /mcp`; `DELETE` with `Mcp-Session-Id` ends a session, and so does
+ * `sessionIdleTimeoutMinutes` without activity. Ending an MCP session leaves the Frida state alone.
  *
  * Security: the server binds to loopback by default and validates `Host`/`Origin` against the
  * bound address (DNS-rebinding protection); a wildcard bind accepts the machine's own interface
@@ -15,12 +16,18 @@ import { createServer as createNodeServer, type IncomingMessage, type Server, ty
 import { isIPv6, type AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { isInitializeRequest } from '@modelcontextprotocol/server';
+import { isInitializeRequest, isJSONRPCRequest } from '@modelcontextprotocol/server';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import { log } from '../helpers/logger.js';
 
 export const DEFAULT_HTTP_PATH = '/mcp';
+/** Idle minutes after which an MCP session is closed. */
+export const DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES = 60;
+const MS_PER_MINUTE = 60_000;
+const MAX_REAP_INTERVAL_MS = MS_PER_MINUTE;
+/** TCP keep-alive delay: a peer that vanished without FIN must not hold its SSE stream open forever. */
+const TCP_KEEP_ALIVE_DELAY_MS = MS_PER_MINUTE;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '::ffff:127.0.0.1', '0.0.0.0', '::']);
 const LOOPBACK_HOST_HEADERS = ['localhost', '127.0.0.1', '[::1]'];
@@ -42,6 +49,11 @@ export interface HttpTransportOptions {
   allowedHosts?: readonly string[];
   /** Endpoint path (default `/mcp`). */
   path?: string;
+  /**
+   * Close an MCP session after this many minutes without an open request or SSE stream
+   * (default 60); 0 disables reaping.
+   */
+  sessionIdleTimeoutMinutes?: number;
   /** Produces the `McpServer` connected to each new MCP session. */
   createSessionServer: () => McpServer;
 }
@@ -54,7 +66,63 @@ export interface HttpServerHandle {
   close(): Promise<void>;
 }
 
+/**
+ * Tracks whether an MCP session is in use. A session is busy while an HTTP response is open (a POST
+ * being answered or the GET SSE stream) or a request is still executing, which can outlive the
+ * connection it arrived on.
+ */
+class SessionActivity {
+  private openResponses = 0;
+  private readonly runningRequests = new Set<string | number>();
+  // Monotonic, so clock changes do not expire sessions.
+  private lastActiveAt = performance.now();
+
+  trackResponse(res: ServerResponse): void {
+    this.openResponses += 1;
+    res.once('close', () => {
+      this.openResponses -= 1;
+      this.touch();
+    });
+  }
+
+  /** Observe the JSON-RPC traffic of a transport already connected to its server. */
+  observe(transport: NodeStreamableHTTPServerTransport): void {
+    const deliver = transport.onmessage;
+    transport.onmessage = (message, extra) => {
+      if (isJSONRPCRequest(message)) this.runningRequests.add(message.id);
+      else this.finishCancelled(message);
+      deliver?.(message, extra);
+    };
+    const send = transport.send.bind(transport);
+    transport.send = (message, options) => {
+      if (!('method' in message) && message.id !== undefined) this.finishRequest(message.id);
+      return send(message, options);
+    };
+  }
+
+  idleForMs(): number {
+    if (this.openResponses > 0 || this.runningRequests.size > 0) return 0;
+    return performance.now() - this.lastActiveAt;
+  }
+
+  /** The server sends no response to a cancelled request. */
+  private finishCancelled(message: object): void {
+    const { method, params } = message as { method?: string; params?: { requestId?: string | number } };
+    if (method === 'notifications/cancelled' && params?.requestId !== undefined) this.finishRequest(params.requestId);
+  }
+
+  private finishRequest(id: string | number): void {
+    this.runningRequests.delete(id);
+    this.touch();
+  }
+
+  private touch(): void {
+    this.lastActiveAt = performance.now();
+  }
+}
+
 interface McpSession {
+  activity: SessionActivity;
   transport: NodeStreamableHTTPServerTransport;
   server: McpServer;
   closing: boolean;
@@ -172,8 +240,26 @@ function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
 
 class HttpSessionRouter {
   private readonly sessions = new Map<string, McpSession>();
+  private readonly idleTimeoutMs: number;
+  private reapTimer: NodeJS.Timeout | undefined;
 
-  constructor(private readonly options: HttpTransportOptions, private readonly port: number) {}
+  constructor(private readonly options: HttpTransportOptions, private readonly port: number) {
+    this.idleTimeoutMs = (options.sessionIdleTimeoutMinutes ?? DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES) * MS_PER_MINUTE;
+    if (this.idleTimeoutMs > 0) this.startReaper();
+  }
+
+  private startReaper(): void {
+    this.reapTimer = setInterval(() => this.reapIdleSessions(), Math.min(this.idleTimeoutMs, MAX_REAP_INTERVAL_MS));
+    this.reapTimer.unref();
+  }
+
+  private reapIdleSessions(): void {
+    for (const [id, session] of this.sessions) {
+      if (session.activity.idleForMs() < this.idleTimeoutMs) continue;
+      log('info', `Closing idle HTTP MCP session: ${id}`);
+      this.closeSession(id, session).catch(() => undefined);
+    }
+  }
 
   /** Evaluated per request: on a wildcard bind, interface addresses change with Wi-Fi, VPN or DHCP. */
   private allowedHosts(): string[] {
@@ -219,6 +305,7 @@ class HttpSessionRouter {
 
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const sessionId = headerValue(req.headers['mcp-session-id']);
+    if (sessionId) this.sessions.get(sessionId)?.activity.trackResponse(res);
     if (req.method === 'POST') return this.handlePost(req, res, sessionId);
     if (req.method === 'GET' || req.method === 'DELETE') return this.handleExisting(req, res, sessionId);
     sendJsonError(res, 405, 'Method not allowed', { Allow: 'GET, POST, DELETE' });
@@ -240,8 +327,7 @@ class HttpSessionRouter {
     if (!isInitializeRequest(body)) {
       return sendJsonError(res, 400, 'Bad Request: Mcp-Session-Id header is required');
     }
-    const session = await this.createSession();
-    await session.transport.handleRequest(req, res, body);
+    await this.initializeSession(req, res, body);
   }
 
   private async handleExisting(req: IncomingMessage, res: ServerResponse, sessionId: string | undefined): Promise<void> {
@@ -251,9 +337,22 @@ class HttpSessionRouter {
     await session.transport.handleRequest(req, res);
   }
 
-  private async createSession(): Promise<McpSession> {
+  /** Answer an `initialize`; when the transport rejects it, no session exists and the server is closed again. */
+  private async initializeSession(req: IncomingMessage, res: ServerResponse, body: unknown): Promise<void> {
+    const session = this.createSession();
+    session.activity.trackResponse(res);
+    try {
+      await session.server.connect(session.transport);
+      session.activity.observe(session.transport);
+      await session.transport.handleRequest(req, res, body);
+    } finally {
+      if (!session.transport.sessionId) await session.server.close().catch(() => undefined);
+    }
+  }
+
+  private createSession(): McpSession {
     const server = this.options.createSessionServer();
-    const session: McpSession = { server, closing: false, transport: undefined as unknown as NodeStreamableHTTPServerTransport };
+    const session: McpSession = { server, activity: new SessionActivity(), closing: false, transport: undefined as unknown as NodeStreamableHTTPServerTransport };
     session.transport = new NodeStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
@@ -266,7 +365,6 @@ class HttpSessionRouter {
       const id = session.transport.sessionId;
       if (id) this.closeSession(id, session).catch(() => undefined);
     };
-    await server.connect(session.transport);
     return session;
   }
 
@@ -279,6 +377,7 @@ class HttpSessionRouter {
   }
 
   async closeAll(): Promise<void> {
+    clearInterval(this.reapTimer);
     const open = Array.from(this.sessions.entries());
     await Promise.all(open.map(([id, session]) => this.closeSession(id, session)));
   }
@@ -306,7 +405,7 @@ function formatUrlHost(host: string): string {
 export async function startHttpServer(options: HttpTransportOptions): Promise<HttpServerHandle> {
   assertHttpOptions(options);
   let router: HttpSessionRouter | null = null;
-  const nodeServer = createNodeServer((req, res) => {
+  const nodeServer = createNodeServer({ keepAlive: true, keepAliveInitialDelay: TCP_KEEP_ALIVE_DELAY_MS }, (req, res) => {
     router?.handle(req, res).catch(() => undefined);
   });
 

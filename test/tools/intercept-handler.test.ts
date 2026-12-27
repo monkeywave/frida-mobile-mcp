@@ -212,6 +212,24 @@ describe('hook_function / unhook_function MCP tool handlers', () => {
       expect(getState().hooks.size).toBe(0);
     });
 
+    it('a partial cascade failure lists the scripts already unloaded and keeps the requested hook', async () => {
+      const state = getState();
+      const failing = fakeScript({ failWith: 'transport timeout' });
+      const newer = fakeScript();
+      recordJavaBridgeUsage(failing as any, true);
+      recordJavaBridgeUsage(newer as any, true);
+      seedSession(state, [scriptEntry('old', failing), scriptEntry('new', newer)]);
+      seedHook(state, 'hook-old', 'old', DEFAULT_SESSION_ID);
+      seedHook(state, 'hook-new', 'new', DEFAULT_SESSION_ID);
+
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-old', cascade: true });
+
+      expect(parsed.error.message).toContain('transport timeout');
+      expect(parsed.error.context.failed_script_id).toBe('old');
+      expect(parsed.error.details.partial_observation.cascaded_scripts.map((c: Json) => c.script_id)).toEqual(['new']);
+      expect(Array.from(state.hooks.keys())).toEqual(['hook-old']);
+    });
+
     it('reports a failed unload and keeps the hook so it can be retried', async () => {
       const state = getState();
       seedSession(state, [scriptEntry('script-x', fakeScript({ failWith: 'transport timeout' }))]);

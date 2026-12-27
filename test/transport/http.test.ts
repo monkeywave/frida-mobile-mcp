@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,9 @@ import {
   assertHttpOptions,
   type HttpServerHandle,
 } from '../../src/transport/http.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { createSessionServer, DEFAULT_CONFIG } from '../../src/lib.js';
+import { getState } from '../../src/state.js';
 
 const TOKEN = 'test-token-123';
 const INITIALIZE_BODY = JSON.stringify({
@@ -260,5 +262,182 @@ describe('startHttpServer on a wildcard bind', () => {
 
   it('still requires the token for an accepted Host', async () => {
     expect((await rawPost(handle.port, { Host: `${ownAddress}:${handle.port}` })).status).toBe(401);
+  });
+});
+
+describe('HTTP session lifecycle', () => {
+  const MINUTE = 60_000;
+  let handle: HttpServerHandle;
+  let servers: McpServer[];
+  let finishTool: () => void;
+
+  /** A session server with one tool, `slow`, that runs until `finishTool()`. */
+  function createTestServer(): McpServer {
+    const server = new McpServer({ name: 'test', version: '0' }, { capabilities: { tools: {} } });
+    const done = new Promise<void>((resolve) => (finishTool = resolve));
+    server.registerTool('slow', { description: 'slow' }, async () => {
+      await done;
+      return { content: [{ type: 'text' as const, text: 'done' }] };
+    });
+    vi.spyOn(server, 'close');
+    servers.push(server);
+    return server;
+  }
+
+  async function start(sessionIdleTimeoutMinutes?: number): Promise<void> {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    servers = [];
+    handle = await startHttpServer({ host: '127.0.0.1', port: 0, sessionIdleTimeoutMinutes, createSessionServer: createTestServer });
+  }
+
+  function open(method: string, body?: unknown, sessionId?: string, accept = 'application/json, text/event-stream') {
+    const abort = new AbortController();
+    const response = fetch(handle.url, {
+      method,
+      signal: abort.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: accept,
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+      },
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    return { abort: () => abort.abort(), response };
+  }
+
+  async function initialize(): Promise<string> {
+    const res = await open('POST', INITIALIZE_BODY).response;
+    await res.text();
+    await settle();
+    return res.headers.get('mcp-session-id') as string;
+  }
+
+  /** Let real socket events (response close, client disconnect) reach the server. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const callSlow = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'slow', arguments: {} } };
+
+  afterEach(async () => {
+    finishTool?.();
+    await handle.close();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('closes a session after the default 60 idle minutes and answers 404 afterwards', async () => {
+    await start();
+    const id = await initialize();
+    vi.advanceTimersByTime(59 * MINUTE);
+    expect(handle.sessionCount()).toBe(1);
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(handle.sessionCount()).toBe(0);
+    expect(servers[0].close).toHaveBeenCalledTimes(1);
+    expect((await open('POST', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, id).response).status).toBe(404);
+  });
+
+  it('restarts the idle period on every request', async () => {
+    await start(10);
+    const id = await initialize();
+    vi.advanceTimersByTime(9 * MINUTE);
+    await (await open('POST', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, id).response).text();
+    await settle();
+    vi.advanceTimersByTime(9 * MINUTE);
+    expect(handle.sessionCount()).toBe(1);
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(handle.sessionCount()).toBe(0);
+  });
+
+  it('keeps a session with an open SSE stream, and reaps it once the stream is gone', async () => {
+    await start(10);
+    const id = await initialize();
+    const stream = open('GET', undefined, id, 'text/event-stream');
+    expect((await stream.response).status).toBe(200);
+    vi.advanceTimersByTime(100 * MINUTE);
+    expect(handle.sessionCount()).toBe(1);
+    stream.abort();
+    await settle();
+    vi.advanceTimersByTime(11 * MINUTE);
+    expect(handle.sessionCount()).toBe(0);
+  });
+
+  it('keeps a session whose request still runs after the client disconnected', async () => {
+    await start(10);
+    const id = await initialize();
+    const call = open('POST', callSlow, id);
+    call.response.catch(() => undefined);
+    await settle();
+    call.abort();
+    await settle();
+    vi.advanceTimersByTime(100 * MINUTE);
+    expect(handle.sessionCount()).toBe(1);
+    finishTool();
+    await settle();
+    vi.advanceTimersByTime(11 * MINUTE);
+    expect(handle.sessionCount()).toBe(0);
+  });
+
+  it('does not count a cancelled request as running', async () => {
+    await start(10);
+    const id = await initialize();
+    const call = open('POST', callSlow, id);
+    call.response.catch(() => undefined);
+    await settle();
+    const cancelled = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } };
+    expect((await open('POST', cancelled, id).response).status).toBe(202);
+    call.abort();
+    await settle();
+    vi.advanceTimersByTime(11 * MINUTE);
+    expect(handle.sessionCount()).toBe(0);
+  });
+
+  it('never reaps with a timeout of 0', async () => {
+    await start(0);
+    await initialize();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10_000 * MINUTE);
+    expect(handle.sessionCount()).toBe(1);
+  });
+
+  it('stops the reaper on close', async () => {
+    await start(10);
+    expect(vi.getTimerCount()).toBe(1);
+    await handle.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('closes the server of an initialize the transport rejects', async () => {
+    await start(10);
+    const res = await open('POST', INITIALIZE_BODY, undefined, 'application/json').response;
+    expect(res.status).toBe(406);
+    await settle();
+    expect(handle.sessionCount()).toBe(0);
+    expect(servers[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the server when connecting it fails', async () => {
+    await start(10);
+    vi.spyOn(McpServer.prototype, 'connect').mockRejectedValueOnce(new Error('boom'));
+    expect((await open('POST', INITIALIZE_BODY).response).status).toBe(500);
+    expect(servers[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the process-global Frida sessions attached when it reaps', async () => {
+    const state = getState();
+    const detach = vi.fn();
+    state.sessions.set('frida-1', { session: { detach } } as never);
+    try {
+      const config = { ...DEFAULT_CONFIG, auditLogPath: join(tmpdir(), 'frida-mcp-http-test-audit.jsonl') };
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+      handle = await startHttpServer({
+        host: '127.0.0.1', port: 0, sessionIdleTimeoutMinutes: 10, createSessionServer: () => createSessionServer({ config }),
+      });
+      await initialize();
+      vi.advanceTimersByTime(11 * MINUTE);
+      await settle();
+      expect(handle.sessionCount()).toBe(0);
+      expect(detach).not.toHaveBeenCalled();
+      expect(getState().sessions.has('frida-1')).toBe(true);
+    } finally {
+      state.sessions.delete('frida-1');
+    }
   });
 });

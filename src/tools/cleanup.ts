@@ -29,6 +29,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
       inputSchema: z.object({
         session_id: z.string().optional().describe('Specific session to clean up'),
         target: z.string().optional().describe('Clean up by app target name/bundle ID'),
+        device: z.string().optional().describe('Device ID the target runs on. Only used with target; needed when the target has sessions on several devices and none is on the selected device'),
         all: z.boolean().optional().default(false).describe('Clean up ALL sessions (default: false)'),
         response_format: responseFormatSchema,
       }),
@@ -40,12 +41,20 @@ function registerStopInstrumentationTool(server: McpServer): void {
         openWorldHint: true,
       },
     },
-    async ({ session_id, target, all, response_format }) => {
+    async ({ session_id, target, device, all, response_format }) => {
       try {
         const state = getState();
         const cleaned: string[] = [];
         const fritapCaptures: FinalFritapCapture[] = [];
 
+        if (all && device) {
+          throw new FridaMcpError(
+            'INVALID_ARGUMENT',
+            'device only narrows target; all=true cleans up every session on every device. Pass one or the other.',
+            [{ tool: 'get_status', reason: 'List sessions to clean up' }],
+            { device }
+          );
+        }
         if (all) {
           // Clean everything
           for (const [sid, entry] of state.sessions) {
@@ -67,14 +76,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
           fritapCaptures.push(...await cleanupSession(state, session_id, entry));
           cleaned.push(session_id);
         } else if (target) {
-          const entry = state.findSessionByTarget(target);
-          if (!entry) {
-            throw new FridaMcpError(
-              'SESSION_NOT_FOUND',
-              `No session found for target "${target}".`,
-              [{ tool: 'get_status', reason: 'List active sessions' }]
-            );
-          }
+          const entry = requireSessionForTarget(state, target, device);
           fritapCaptures.push(...await cleanupSession(state, entry.id, entry));
           cleaned.push(entry.id);
         } else {
@@ -177,6 +179,43 @@ function registerUnloadScriptTool(server: McpServer): void {
   );
 }
 
+/**
+ * The session to stop for `target`: on `device` when given; otherwise the only device that has one,
+ * or the selected device when several do. Never guesses between devices.
+ */
+function requireSessionForTarget(state: ReturnType<typeof getState>, target: string, device?: string): SessionEntry {
+  const matches = Array.from(state.sessions.values())
+    .filter((entry) => entry.target === target || entry.pid.toString() === target);
+  const onDevice = (deviceId: string | undefined) => matches.find((entry) => entry.deviceId === deviceId);
+  const candidates = matches.map((entry) => ({ session_id: entry.id, device_id: entry.deviceId, target: entry.target, pid: entry.pid }));
+
+  if (matches.length === 0 || (device && !onDevice(device))) {
+    throw new FridaMcpError(
+      'SESSION_NOT_FOUND',
+      `No session found for target "${target}"${device ? ` on device "${device}"` : ''}.`,
+      [{ tool: 'get_status', reason: 'List active sessions' }],
+      { target, ...(device ? { device } : {}), ...(candidates.length > 0 ? { candidates } : {}) }
+    );
+  }
+  if (device) return onDevice(device)!;
+
+  const deviceIds = new Set(matches.map((entry) => entry.deviceId));
+  if (deviceIds.size === 1) return matches[0];
+  const onSelected = onDevice(state.selectedDevice?.id);
+  if (onSelected) return onSelected;
+
+  throw new FridaMcpError(
+    'AMBIGUOUS_TARGET',
+    `Target "${target}" has sessions on ${deviceIds.size} devices (${Array.from(deviceIds).join(', ')}) and none of them is the selected device. ` +
+      'Pass device or session_id. Nothing was cleaned up.',
+    candidates.map(({ session_id, device_id }) => (
+      { tool: 'stop_instrumentation', args: { session_id }, reason: `Stop the session on device ${device_id}` }
+    )),
+    { target, candidates },
+    { category: 'request', retryable: false }
+  );
+}
+
 /** stop_instrumentation for a session that is already gone but left final friTap totals behind. */
 function endedSessionResult(sessionId: string, fritapCaptures: FinalFritapCapture[]) {
   return buildResult(
@@ -235,7 +274,8 @@ export interface OrderedUnloadResult {
 /**
  * Unload one script while keeping the Java-bridge teardown newest-first: refuses with
  * UNLOAD_ORDER_UNSAFE while newer Java-bridge scripts are loaded, or unloads those first with
- * `cascade`. A failed unload is thrown and leaves that script (and its hooks) in the server state.
+ * `cascade`. A failed unload is thrown and leaves that script (and its hooks) in the server state;
+ * during a cascade the error also lists the scripts that were already unloaded.
  */
 export async function unloadScriptInOrder(
   sessionEntry: SessionEntry,
@@ -248,16 +288,38 @@ export async function unloadScriptInOrder(
 
   // Newest-first: the newer Java-bridge scripts go before the requested one.
   const cascaded: CascadedScript[] = [];
-  for (const newerEntry of newer) {
-    cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
+  let current = scriptEntry;
+  let removed: RemovedScriptState;
+  try {
+    for (const newerEntry of newer) {
+      current = newerEntry;
+      cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
+    }
+    current = scriptEntry;
+    removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
+  } catch (err) {
+    if (newer.length === 0) throw err;
+    throw partialCascadeError(err, sessionEntry.id, scriptEntry.id, current.id, cascaded);
   }
-  const removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
   state.touchSession(sessionEntry.id);
 
   log('info', `Script ${scriptEntry.id} (${scriptEntry.name ?? 'unnamed'}) unloaded from session ${sessionEntry.id}` +
     (cascaded.length > 0 ? ` after ${cascaded.length} newer Java-bridge script(s)` : ''));
   const fritapCaptures = takeFinalFritapStats(sessionEntry.id, [scriptEntry.id, ...cascaded.map((c) => c.script_id)]);
   return { removed, cascaded, fritapCaptures };
+}
+
+/** The failure of one unload in a cascade, extended with what the cascade had already unloaded. */
+function partialCascadeError(err: unknown, sessionId: string, scriptId: string, failedScriptId: string, cascaded: CascadedScript[]): FridaMcpError {
+  const error = wrapFridaError(err);
+  const fritapCaptures = takeFinalFritapStats(sessionId, cascaded.map((c) => c.script_id));
+  const alreadyUnloaded = cascaded.length > 0 ? cascaded.map((c) => c.script_id).join(', ') : 'none';
+  error.message = `Cascade stopped at script "${failedScriptId}": ${error.message} Already unloaded: ${alreadyUnloaded}.`;
+  error.context = { ...error.context, session_id: sessionId, script_id: scriptId, failed_script_id: failedScriptId };
+  return error.withPartialObservation({
+    cascaded_scripts: cascaded,
+    ...(fritapCaptures.length > 0 ? { fritap_captures: fritapCaptures } : {}),
+  });
 }
 
 /** The `limitations` a result carries when a cascade also unloaded newer scripts. */

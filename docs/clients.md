@@ -49,6 +49,7 @@ Options:
   --port <n>               HTTP port; 0 picks a free port
   --http-token <token>     Bearer token for HTTP clients (or FRIDA_MCP_HTTP_TOKEN)
   --allowed-hosts <list>   Extra Host names to accept, hostname[:port] (or FRIDA_MCP_ALLOWED_HOSTS)
+  --http-session-timeout <minutes>  Close idle HTTP sessions, 0 disables (default: 60; or FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES)
 ```
 
 ### doctor
@@ -296,6 +297,8 @@ curl -X DELETE http://127.0.0.1:3000/mcp \
   -H "Mcp-Session-Id: <session-id>"
 ```
 
+A client that disappears without `DELETE` leaves its session behind. The server closes a session after 60 minutes without activity; change this with `--http-session-timeout <minutes>` or `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES` (`0` disables it). A session with an open SSE stream or a running request is never closed. Later requests with a closed session's id get 404, and the client has to `initialize` again. Frida sessions, hooks and captures belong to the server process, so they keep running and a new MCP session can use them.
+
 ### Security
 
 - The server binds to `127.0.0.1` by default. Only local clients can reach it.
@@ -433,6 +436,7 @@ FRIDA_MCP_SCHEMA_PROFILE=compact             # short descriptions; core + compac
 | `FRIDA_MCP_REMOTE_PLATFORM` | unset | Platform of a remote device that cannot report system parameters, such as a Frida Portal: `android`, `ios`, `linux`, `macos` or `windows` |
 | `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token`; required when `--host` is not loopback or allowed hosts are set |
 | `FRIDA_MCP_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` names (`hostname[:port]`) the HTTP transport accepts, e.g. behind a reverse proxy; needs a token; same as `--allowed-hosts` |
+| `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES` | `60` | Minutes without activity after which the HTTP transport closes an MCP session; `0` disables; same as `--http-session-timeout` |
 | `FRIDA_MCP_SCHEMA_PROFILE` | `full` | `compact` shortens tool schemas and descriptions for clients with small context windows |
 | `FRIDA_MCP_TOOL_PROFILE` | `full` | `core` registers only the core tool set (smaller `tools/list`, e.g. next to REA); also `--tool-profile` |
 | `FRIDA_MCP_TOOLS_EXCLUDE` | (none) | Comma-separated tool-name globs never registered, e.g. `adb_*,frida_server_*`; also `--exclude-tools` |

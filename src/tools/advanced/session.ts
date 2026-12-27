@@ -10,13 +10,19 @@ import { validateProcessTarget } from '../../helpers/sanitize.js';
 import { log } from '../../helpers/logger.js';
 import { rateLimiter } from '../../helpers/rate-limiter.js';
 import { responseFormatSchema } from '../../constants.js';
-import { attachInRealm, spawnAndAttach, DEFAULT_SESSION_REALM } from '../../helpers/session-helper.js';
+import { getOrCreateSession, DEFAULT_SESSION_REALM } from '../../helpers/session-helper.js';
 
 /** Frida >= 17.26 attach realm, shared by spawn_process and attach_process. */
 export const realmSchema = z
   .enum(['native', 'emulated'])
   .optional()
   .describe("Attach realm (default 'native'). Use 'emulated' to hook ARM libraries inside an x86/x86_64 Android emulator app running under native-bridge translation (Houdini/libndk); requires Frida >= 17.26 on device.");
+
+/** The selected device, looked up again by id when it was lost; null when nothing was selected. */
+async function selectedDeviceOrReplugged(deviceManager: DeviceManager) {
+  const { selectedDevice, selectedDeviceId } = getState();
+  return selectedDevice ?? (selectedDeviceId ? await deviceManager.resolve() : null);
+}
 
 export function registerAdvancedSessionTools(server: McpServer, deviceManager: DeviceManager): void {
   server.registerTool(
@@ -45,28 +51,8 @@ export function registerAdvancedSessionTools(server: McpServer, deviceManager: D
 
         rateLimiter.check('session', state.config.rateLimits.sessionsPerMinute);
         rateLimiter.record('session');
-        const device = deviceId
-          ? await deviceManager.resolve({ deviceId })
-          : state.selectedDevice || await deviceManager.resolve();
-        state.selectedDevice = device;
-
-        const { pid, session } = await spawnAndAttach(device, program, { realm });
-        const platform = await deviceManager.detectPlatform(device);
-        const sessionId = state.generateId();
-
-        state.addSession({
-          id: sessionId,
-          session,
-          pid,
-          deviceId: device.id,
-          target: program,
-          platform,
-          realm,
-          scripts: new Map(),
-          createdAt: Date.now(),
-        });
-
-        session.detached.connect(() => state.removeSession(sessionId));
+        const { sessionEntry } = await getOrCreateSession(deviceManager, { target: program, device: deviceId, realm, forceSpawn: true });
+        const { id: sessionId, pid } = sessionEntry;
 
         return formatToolResponse(buildResult({
           session_id: sessionId,
@@ -110,42 +96,8 @@ export function registerAdvancedSessionTools(server: McpServer, deviceManager: D
         rateLimiter.check('session', state.config.rateLimits.sessionsPerMinute);
         rateLimiter.record('session');
 
-        const device = deviceId
-          ? await deviceManager.resolve({ deviceId })
-          : state.selectedDevice || await deviceManager.resolve();
-        state.selectedDevice = device;
-
-        let pid: number;
-        if (typeof target === 'number') {
-          pid = target;
-        } else {
-          const processes = await device.enumerateProcesses();
-          const proc = processes.find((p) => p.name === target || p.pid.toString() === target);
-          if (!proc) {
-            throw new FridaMcpError('PROCESS_NOT_FOUND', `Process "${target}" not found.`, [
-              { tool: 'list_processes', reason: 'List running processes' },
-            ]);
-          }
-          pid = proc.pid;
-        }
-
-        const session = await attachInRealm(device, pid, realm);
-        const platform = await deviceManager.detectPlatform(device);
-        const sessionId = state.generateId();
-
-        state.addSession({
-          id: sessionId,
-          session,
-          pid,
-          deviceId: device.id,
-          target: String(target),
-          platform,
-          realm,
-          scripts: new Map(),
-          createdAt: Date.now(),
-        });
-
-        session.detached.connect(() => state.removeSession(sessionId));
+        const { sessionEntry } = await getOrCreateSession(deviceManager, { target: String(target), device: deviceId, realm, attachOnly: true });
+        const { id: sessionId, pid } = sessionEntry;
 
         return formatToolResponse(buildResult({
           session_id: sessionId,
@@ -185,7 +137,7 @@ export function registerAdvancedSessionTools(server: McpServer, deviceManager: D
         const state = getState();
         const device = deviceId
           ? await deviceManager.getDevice(deviceId)
-          : state.selectedDevice;
+          : await selectedDeviceOrReplugged(deviceManager);
         if (!device) throw new FridaMcpError('DEVICE_NOT_FOUND', 'No device selected.', [{ tool: 'list_devices', reason: 'Select a device' }]);
         await device.resume(pid);
         return formatToolResponse(buildResult({ pid, status: 'resumed' }, [
@@ -220,7 +172,7 @@ export function registerAdvancedSessionTools(server: McpServer, deviceManager: D
         const state = getState();
         const device = deviceId
           ? await deviceManager.getDevice(deviceId)
-          : state.selectedDevice;
+          : await selectedDeviceOrReplugged(deviceManager);
         if (!device) throw new FridaMcpError('DEVICE_NOT_FOUND', 'No device selected.', []);
         await device.kill(pid);
         return formatToolResponse(buildResult({ pid, status: 'killed' }, [{ tool: 'get_status', reason: 'Check state' }]), response_format);

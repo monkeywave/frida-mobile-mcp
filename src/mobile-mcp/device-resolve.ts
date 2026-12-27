@@ -7,7 +7,10 @@ import { execFile } from 'node:child_process';
  * `adb -s <serial> emu avd name`. Physical-device serials and anything we cannot map are returned
  * unchanged (mobile-mcp uses the adb serial directly for physical devices).
  */
-const avdNameCache = new Map<string, string>();
+const avdNameCache = new Map<string, { name: string; resolvedAt: number }>();
+
+/** An emulator port can be reused by another AVD, so a name is asked for again after this long. */
+const AVD_NAME_TTL_MS = 60_000;
 
 export async function resolveMobileDeviceId(fridaDeviceId: string | undefined): Promise<string | undefined> {
   if (!fridaDeviceId) return undefined;
@@ -15,18 +18,24 @@ export async function resolveMobileDeviceId(fridaDeviceId: string | undefined): 
   if (!/^emulator-\d+$/.test(fridaDeviceId)) return fridaDeviceId;
 
   const cached = avdNameCache.get(fridaDeviceId);
-  if (cached) return cached;
+  if (cached && Date.now() - cached.resolvedAt < AVD_NAME_TTL_MS) return cached.name;
 
   const name = await adbAvdName(fridaDeviceId);
   // Never cache a failed lookup: the emulator may simply not be running yet.
-  if (!name) return fridaDeviceId;
-  avdNameCache.set(fridaDeviceId, name);
+  // A known name survives one, e.g. an adb timeout on a loaded host.
+  if (!name) return cached?.name ?? fridaDeviceId;
+  avdNameCache.set(fridaDeviceId, { name, resolvedAt: Date.now() });
   return name;
 }
 
 /** Clear the serial→AVD-name cache (tests; also if emulators are recreated). */
 export function clearMobileDeviceCache(): void {
   avdNameCache.clear();
+}
+
+/** Forget the AVD name of one emulator serial, e.g. because frida lost that device. */
+export function forgetMobileDevice(serial: string): void {
+  avdNameCache.delete(serial);
 }
 
 function adbAvdName(serial: string): Promise<string | null> {

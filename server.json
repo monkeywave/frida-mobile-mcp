@@ -185,6 +185,12 @@
           "isSecret": false
         },
         {
+          "name": "FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES",
+          "description": "Minutes without activity after which the HTTP transport closes an MCP session (default 60; 0 disables). Only used with --transport http.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "FRIDA_MCP_RUNTIME",
           "description": "Frida script runtime to use for injected agents.",
           "isRequired": false,

@@ -98,7 +98,7 @@ export function registerAdvancedDeviceTools(server: McpServer, deviceManager: De
     async ({ device_id, response_format }) => {
       try {
         const state = getState();
-        const id = device_id || state.selectedDevice?.id;
+        const id = device_id || state.selectedDeviceId;
         if (!id) {
           return formatToolResponse(buildResult({ error: 'No device selected. Use select_device or provide device_id.' }, [
             { tool: 'list_devices', reason: 'List available devices' },

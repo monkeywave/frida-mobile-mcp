@@ -10,7 +10,7 @@ import { logStartupBanner, log } from './helpers/logger.js';
 import { getPackageVersion } from './helpers/version.js';
 import { getState } from './state.js';
 import { addRemoteDeviceForState } from './device/manager.js';
-import { getActiveConfig, isToolProfile, parseAllowedHosts, parseToolsExclude, TOOL_PROFILES, type RuntimeConfig, type ToolProfile } from './config.js';
+import { getActiveConfig, isToolProfile, parseAllowedHosts, parseSessionTimeoutMinutes, parseToolsExclude, TOOL_PROFILES, type RuntimeConfig, type ToolProfile } from './config.js';
 import { runDoctor } from './cli/doctor.js';
 import { runSetup, CLIENT_NAMES, type ClientName } from './cli/setup.js';
 import {
@@ -28,6 +28,7 @@ interface ServeOptions {
   port: string;
   httpToken?: string;
   allowedHosts?: string;
+  httpSessionTimeout?: string;
   device?: string;
   remote?: string;
   remoteToken?: string;
@@ -85,6 +86,7 @@ program
   .option('--port <number>', 'HTTP port, 0 picks a free port (http transport)', '3000')
   .option('--http-token <token>', 'Bearer token for the http transport (or FRIDA_MCP_HTTP_TOKEN)')
   .option('--allowed-hosts <list>', 'Comma-separated extra Host names (hostname[:port]) for the http transport, e.g. behind a reverse proxy; needs a token (or FRIDA_MCP_ALLOWED_HOSTS)')
+  .option('--http-session-timeout <minutes>', 'Close http sessions idle for this long, 0 disables (default: 60; or FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES)')
   .option('--device <id>', 'Frida device ID to use')
   .option('--remote <host[:port]>', 'Add a remote frida-server at startup (or FRIDA_MCP_REMOTE)')
   .option('--remote-token <token>', 'Auth token of the remote frida-server (or FRIDA_MCP_REMOTE_TOKEN)')
@@ -191,6 +193,14 @@ function parseToolProfileFlag(value: string): ToolProfile {
   return normalized;
 }
 
+function parseSessionTimeoutFlag(value: string): number {
+  const minutes = parseSessionTimeoutMinutes(value);
+  if (minutes === undefined) {
+    throw new Error(`Invalid --http-session-timeout "${value}": expected minutes, 0 or more`);
+  }
+  return minutes;
+}
+
 function configOverridesFrom(opts: ServeOptions): Partial<RuntimeConfig> {
   const overrides: Partial<RuntimeConfig> = {};
   if (opts.allowCustomScripts) overrides.allowCustomScripts = true;
@@ -202,6 +212,7 @@ function configOverridesFrom(opts: ServeOptions): Partial<RuntimeConfig> {
   if (opts.mobileMcp === false) overrides.mobileMcp = { enabled: false } as RuntimeConfig['mobileMcp'];
   if (opts.httpToken) overrides.httpToken = opts.httpToken;
   if (opts.allowedHosts !== undefined) overrides.allowedHosts = parseAllowedHosts(opts.allowedHosts);
+  if (opts.httpSessionTimeout !== undefined) overrides.httpSessionTimeoutMinutes = parseSessionTimeoutFlag(opts.httpSessionTimeout);
   if (opts.remote) overrides.remoteDevice = opts.remote;
   if (opts.remoteToken) overrides.remoteToken = opts.remoteToken;
   if (opts.remoteCert) overrides.remoteCertificate = opts.remoteCert;
@@ -242,6 +253,7 @@ async function startHttp(opts: ServeOptions): Promise<HttpServerHandle> {
     port: parsePort(opts.port),
     token: config?.httpToken,
     allowedHosts: config?.allowedHosts,
+    sessionIdleTimeoutMinutes: config?.httpSessionTimeoutMinutes,
     createSessionServer,
   });
   console.error(JSON.stringify({ event: 'listening', url: handle.url, transport: 'http' }));

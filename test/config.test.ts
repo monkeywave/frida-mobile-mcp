@@ -146,6 +146,24 @@ describe('loadConfig', () => {
       expect((await freshLoadConfig({ allowedHosts: ['cli.example.com'] })).allowedHosts).toEqual(['cli.example.com']);
     });
 
+    it('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES sets the HTTP idle timeout, 0 included', async () => {
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(60);
+      setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', ' 15 ');
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(15);
+      setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', '0');
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(0);
+    });
+
+    it('a blank or invalid FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES keeps the CLI override', async () => {
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (const value of [' ', '-1', 'soon']) {
+        setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', value);
+        expect((await freshLoadConfig({ httpSessionTimeoutMinutes: 5 })).httpSessionTimeoutMinutes).toBe(5);
+      }
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('HTTP_SESSION_TIMEOUT'))).toHaveLength(2);
+      warn.mockRestore();
+    });
+
     it('defaults to the full tool profile with no exclusions', async () => {
       const config = await freshLoadConfig();
       expect(config.toolProfile).toBe('full');

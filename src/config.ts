@@ -42,6 +42,11 @@ export interface RuntimeConfig extends FridaMcpConfig {
    * reverse proxy (`FRIDA_MCP_ALLOWED_HOSTS`, `--allowed-hosts`). Requires `httpToken`.
    */
   allowedHosts: string[];
+  /**
+   * Minutes without activity after which the HTTP transport closes an MCP session; 0 disables it
+   * (`FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES`, `--http-session-timeout`).
+   */
+  httpSessionTimeoutMinutes: number;
 }
 
 const DEFAULT_CONFIG: RuntimeConfig = {
@@ -68,6 +73,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   toolProfile: 'full',
   toolsExclude: [],
   allowedHosts: [],
+  httpSessionTimeoutMinutes: 60,
   snapshots: false,
   evidence: { ...EVIDENCE_DEFAULTS },
 };
@@ -196,6 +202,23 @@ export function parseMaxResponseChars(value: string | undefined): number | undef
   return parsePositiveNumber('FRIDA_MCP_MAX_RESPONSE_CHARS', value, { integer: true });
 }
 
+/** Minutes for the HTTP session timeout (0 = never), or undefined when `value` is not a non-negative number. */
+export function parseSessionTimeoutMinutes(value: string): number | undefined {
+  const parsed = value.trim() ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/** Parse `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES`; an invalid value warns and falls back to the current one. */
+function parseHttpSessionTimeoutEnv(value: string | undefined, fallback: number): number {
+  if (!nonEmpty(value)) return fallback;
+  const minutes = parseSessionTimeoutMinutes(value as string);
+  if (minutes !== undefined) return minutes;
+  console.error(
+    `[frida-mobile-mcp] Warning: FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES="${value}" is not a non-negative number, using ${fallback}`
+  );
+  return fallback;
+}
+
 /** `1` or `true` (any case) enable a boolean env flag; MCPB hosts render booleans as `true`. */
 export function isEnabledFlag(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
@@ -243,6 +266,10 @@ function applyEnvOverrides(config: RuntimeConfig): RuntimeConfig {
   config.httpToken = nonEmpty(env.FRIDA_MCP_HTTP_TOKEN) ?? config.httpToken;
   const envAllowedHosts = nonEmpty(env.FRIDA_MCP_ALLOWED_HOSTS);
   if (envAllowedHosts) config.allowedHosts = parseAllowedHosts(envAllowedHosts);
+  config.httpSessionTimeoutMinutes = parseHttpSessionTimeoutEnv(
+    env.FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES,
+    config.httpSessionTimeoutMinutes
+  );
   config.snapshots = parseBooleanFlag(env.FRIDA_MCP_SNAPSHOTS) ?? config.snapshots;
   config.evidence = applyEvidenceEnvOverrides(config.evidence ?? {}, env);
   return config;

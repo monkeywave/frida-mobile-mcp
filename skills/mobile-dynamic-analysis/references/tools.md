@@ -45,7 +45,8 @@ the anti-Frida (RASP) playbook.
 - `get_messages` paginates with `since` (message index) and `limit`; filter
   with `script_id`. Hook invocations are capped at 1000 per hook and the
   session buffer at `maxMessageBuffer` (default 1000).
-- `stop_instrumentation` by `session_id`, by `target`, or `all: true`. Skips
+- `stop_instrumentation` by `session_id`, by `target` (add `device` when it runs
+  on several devices), or `all: true`. Skips
   eternalized scripts; it, `unload_script` and `detach_session` return
   `fritap_captures[]` (final friTap stats incl. `per_library`).
 - `get_messages` cursor (`last_index` / `next_offset`) points after the last

@@ -8,7 +8,7 @@ vi.mock('frida', () => ({
 }));
 
 import frida from 'frida';
-import { getOrCreateSession, findRunningPid, EARLY_RESUME_SESSION_NOTE, sessionResolutionLimitations, attachOptionsForRealm, attachInRealm, spawnAndAttach } from '../../src/helpers/session-helper.js';
+import { FRIDA_OPERATION_TIMEOUT_MS, getOrCreateSession, findRunningPid, EARLY_RESUME_SESSION_NOTE, sessionResolutionLimitations, attachOptionsForRealm, attachInRealm, spawnAndAttach } from '../../src/helpers/session-helper.js';
 import { initState, getState } from '../../src/state.js';
 import { FridaMcpError } from '../../src/helpers/errors.js';
 import type { SessionEntry } from '../../src/types.js';
@@ -361,6 +361,82 @@ describe('getOrCreateSession', () => {
     });
   });
 
+  describe('cleanup after spawn/attach', () => {
+    /** A promise the test settles by hand, like a frida call that ignores its cancellable. */
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => { resolve = res; });
+      return { promise, resolve };
+    }
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('kills a spawned process when the resume fails', async () => {
+      device.resume.mockRejectedValue(new Error('resume boom'));
+
+      await expect(getOrCreateSession(deviceManager, { target: TARGET })).rejects.toThrow('resume boom');
+
+      expect(device.kill).toHaveBeenCalledWith(SPAWNED_PID);
+      expect(device.attach).not.toHaveBeenCalled();
+    });
+
+    it('detaches and kills when the last session slot is taken during the attach', async () => {
+      device.attach.mockImplementation(async () => {
+        getState().addSession(makeFakeEntry({ target: 'one' }));
+        getState().addSession(makeFakeEntry({ target: 'two' }));
+        return device._session;
+      });
+
+      await expect(getOrCreateSession(deviceManager, { target: TARGET, forceSpawn: true })).rejects.toThrow(/Maximum session limit/);
+
+      expect(device._session.detach).toHaveBeenCalledTimes(1);
+      expect(device.kill).toHaveBeenCalledWith(SPAWNED_PID);
+      expect(getState().sessions.size).toBe(2);
+    });
+
+    it('kills a process whose spawn completes after the timeout', async () => {
+      const spawn = deferred<number>();
+      device.spawn.mockReturnValue(spawn.promise);
+      const failed = expect(getOrCreateSession(deviceManager, { target: TARGET, forceSpawn: true }))
+        .rejects.toMatchObject({ code: 'FRIDA_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(FRIDA_OPERATION_TIMEOUT_MS);
+      await failed;
+      expect(device.kill).not.toHaveBeenCalled();
+
+      spawn.resolve(SPAWNED_PID);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(device.kill).toHaveBeenCalledWith(SPAWNED_PID);
+      expect(device.attach).not.toHaveBeenCalled();
+    });
+
+    it('detaches a session whose attach completes after the timeout', async () => {
+      const attach = deferred<unknown>();
+      device.attach.mockReturnValue(attach.promise);
+      const failed = expect(getOrCreateSession(deviceManager, { target: '1234' }))
+        .rejects.toMatchObject({ code: 'FRIDA_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(FRIDA_OPERATION_TIMEOUT_MS);
+      await failed;
+
+      attach.resolve(device._session);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(device._session.detach).toHaveBeenCalledTimes(1);
+      expect(device.kill).not.toHaveBeenCalled();
+      expect(getState().sessions.size).toBe(0);
+    });
+
+    it('reports the attach error even when the cleanup kill never returns', async () => {
+      device.attach.mockRejectedValue(new Error('attach boom'));
+      device.kill.mockReturnValue(new Promise(() => {}));
+      const failed = expect(getOrCreateSession(deviceManager, { target: TARGET })).rejects.toThrow('attach boom');
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failed;
+    });
+  });
+
   describe('detach handling', () => {
     type DetachHandler = (reason: string, crash: unknown) => void;
 
@@ -519,7 +595,7 @@ describe('attach realm (Frida 17.26)', () => {
     device.spawn = vi.fn().mockResolvedValue(77);
     const ok = await spawnAndAttach(device as any, 'com.example', { realm: 'emulated' });
     expect(ok.pid).toBe(77);
-    expect(device.attach.mock.calls.at(-1)).toEqual([77, { realm: 'emulated' }]);
+    expect(device.attach.mock.calls.at(-1)).toEqual([77, { realm: 'emulated' }, expect.anything()]);
 
     device.attach.mockRejectedValueOnce(new Error('attach boom'));
     device.kill = vi.fn().mockResolvedValue(undefined);

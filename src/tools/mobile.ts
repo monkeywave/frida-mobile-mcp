@@ -93,7 +93,7 @@ export function registerMobileTool(server: McpServer): void {
         // Resolve the device so UI actions target the right one when several are attached.
         const fridaDeviceId = session_id
           ? requireSession(session_id).deviceId
-          : state.selectedDevice?.id;
+          : state.selectedDeviceId ?? undefined;
 
         // Try to use mobile-mcp proxy (shared helper resolves + injects the device).
         try {

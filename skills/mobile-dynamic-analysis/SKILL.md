@@ -121,7 +121,7 @@ prebuilt script list, or Frida 17.26 features. Key rules:
   `hook_method` `evidence: { class, signature }`; otherwise every overload is hooked.
   A static offset becomes a hook via `evidence: { module, offset }`.
 - Call `run_prebuilt_script` without `script_name` to list prebuilt scripts.
-- `get_messages` paginates with `since` and `limit` (`truncated`/`remaining` when cut); `stop_instrumentation` takes `session_id`, `target` or `all: true`.
+- `get_messages` paginates with `since` and `limit` (`truncated`/`remaining` when cut); `stop_instrumentation` takes `session_id`, `target` (plus `device` if it runs on several) or `all: true`.
 - Java-bridge scripts unload newest-first: `unload_script` returns `UNLOAD_ORDER_UNSAFE` unless `cascade: true`.
 - `response_format: "json"` returns the untruncated payload (default TOON, `markdown` also available).
 - `mobile_action` drives the UI (tap, type, screenshot, launch) toward the code path you hook.

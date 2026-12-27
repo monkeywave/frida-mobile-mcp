@@ -98,7 +98,7 @@ Per-client instructions, HTTP mode and remote frida-server setup are in [docs/cl
 | `get_messages` | Buffered hook invocations, trace hits, `send()` output and errors; `since` paginates; the cursor (`last_index`) points after the last returned message, with `truncated` and `remaining`. |
 | `get_evidence` | Re-read a persisted tool result (params, status, structured result) by `evidence_id`. |
 | `export_evidence_bundle` | Export persisted results as a JSON or Markdown bundle, inline or to a file. |
-| `stop_instrumentation` | Remove all hooks, scripts and traces on a target and detach (newest script first; eternalized scripts are skipped). Returns `fritap_captures[]` with final friTap stats. |
+| `stop_instrumentation` | Remove all hooks, scripts and traces on a target and detach (newest script first; eternalized scripts are skipped). `device` picks the device when `target` runs on several. Returns `fritap_captures[]` with final friTap stats. |
 | `unload_script` | Unload a single script (hook, trace or custom) from a session while keeping it attached. Fails with `UNLOAD_ORDER_UNSAFE` if newer Java-bridge scripts are loaded; `cascade: true` unloads them first (`cascaded_scripts`). |
 | `mobile_action` | Gateway to mobile-mcp UI automation (screenshot, elements, tap, swipe, type, launch app, list apps). |
 | `search_recipes` | Search the purpose-indexed library of ready-to-run classic-JS recipes (custom crypto-key capture, native/JNI hooks, classloader/intent/WebView, iOS Keychain); returns ranked recipes with source to adapt and run via `execute_script`. |
@@ -194,7 +194,7 @@ frida-mobile-mcp --transport http --port 3000                 # loopback (127.0.
 FRIDA_MCP_HTTP_TOKEN=<token> frida-mobile-mcp --transport http --host 0.0.0.0 --port 3000
 ```
 
-Streamable HTTP endpoint at `/mcp` with one MCP session per client (`Mcp-Session-Id`); `DELETE /mcp` with that header ends the session. The server binds to loopback by default; a Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is mandatory when `--host` is not a loopback address and the server refuses to start without one. `Host` and `Origin` headers are validated against the bound host (DNS-rebinding protection). With a wildcard bind (`0.0.0.0`, `::`) the machine's own IP addresses and loopback names are accepted; any other name, such as a DNS name or a reverse proxy's public host, must be listed with `--allowed-hosts <list>` or `FRIDA_MCP_ALLOWED_HOSTS`, which makes the token mandatory on loopback too. There is no TLS; use a reverse proxy or SSH tunnel across networks. `--port 0` picks a free port; the bound URL is printed as a JSON line on stderr. Full curl examples: [docs/clients.md](docs/clients.md#http-mode).
+Streamable HTTP endpoint at `/mcp` with one MCP session per client (`Mcp-Session-Id`); `DELETE /mcp` with that header ends the session, and so do 60 idle minutes (`--http-session-timeout`). The server binds to loopback by default; a Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is mandatory when `--host` is not a loopback address and the server refuses to start without one. `Host` and `Origin` headers are validated against the bound host (DNS-rebinding protection). With a wildcard bind (`0.0.0.0`, `::`) the machine's own IP addresses and loopback names are accepted; any other name, such as a DNS name or a reverse proxy's public host, must be listed with `--allowed-hosts <list>` or `FRIDA_MCP_ALLOWED_HOSTS`, which makes the token mandatory on loopback too. There is no TLS; use a reverse proxy or SSH tunnel across networks. `--port 0` picks a free port; the bound URL is printed as a JSON line on stderr. Full curl examples: [docs/clients.md](docs/clients.md#http-mode).
 
 ## Library usage
 
@@ -246,6 +246,7 @@ Config file `~/.config/frida-mobile-mcp/config.json` (merged over defaults, then
 | `FRIDA_MCP_REMOTE_PLATFORM` | unset | Platform of a remote device that cannot report system parameters, such as a Frida Portal: `android`, `ios`, `linux`, `macos` or `windows` |
 | `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token` |
 | `FRIDA_MCP_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` names (`hostname[:port]`) the HTTP transport accepts, e.g. behind a reverse proxy; needs a token; same as `--allowed-hosts` |
+| `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES` | `60` | Minutes without activity after which the HTTP transport closes an MCP session; `0` disables; same as `--http-session-timeout` |
 | `FRIDA_MCP_SCHEMA_PROFILE` | `full` | `compact` shortens tool schemas for small context windows |
 | `FRIDA_MCP_TOOL_PROFILE` | `full` | `core` registers only the core tool set (smaller `tools/list`, e.g. next to REA); also `--tool-profile`. With `FRIDA_MCP_SCHEMA_PROFILE=compact` the catalog drops to 17% of full; see [docs/rea.md](docs/rea.md#4-context-budget) |
 | `FRIDA_MCP_TOOLS_EXCLUDE` | (none) | Comma-separated tool-name globs never registered, e.g. `adb_*,frida_server_*` when REA's ADB tools handle the device; also `--exclude-tools`. `get_status` reports the count as `hidden_tools` |
