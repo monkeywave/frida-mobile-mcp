@@ -99,3 +99,27 @@ export function attachScriptSinks(
     opts.onEntry?.(entry);
   });
 }
+
+/** The entries a script produced while its tool call was still running. */
+export interface InitialMessageCollector {
+  messages: Array<Record<string, unknown>>;
+  /** Pass as `ScriptSinkOptions.onEntry`. */
+  onEntry: (entry: PendingEntry) => void;
+  /** Stop collecting; later entries only go to the bounded session buffer. */
+  stop: () => void;
+}
+
+/**
+ * Collect entries for a tool's inline `messages`. The script's message listener outlives the tool
+ * call, so callers must `stop()` once the initial run is over: otherwise a persistent script grows
+ * this unbounded array for as long as it stays loaded.
+ */
+export function createInitialMessageCollector(): InitialMessageCollector {
+  const messages: Array<Record<string, unknown>> = [];
+  let sink: Array<Record<string, unknown>> | null = messages;
+  return {
+    messages,
+    onEntry: (entry) => { sink?.push({ type: entry.type, payload: entry.payload }); },
+    stop: () => { sink = null; },
+  };
+}

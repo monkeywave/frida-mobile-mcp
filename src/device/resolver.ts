@@ -1,5 +1,5 @@
 import frida from 'frida';
-import type { DeviceInfo } from '../types.js';
+import type { DeviceInfo, RemotePlatform } from '../types.js';
 import { DeviceNotFoundError } from '../helpers/errors.js';
 import { log } from '../helpers/logger.js';
 
@@ -100,15 +100,21 @@ export function deviceToInfo(device: frida.Device): DeviceInfo {
   };
 }
 
-export async function deviceToDetailedInfo(device: frida.Device): Promise<DeviceInfo> {
+/**
+ * Device info including system parameters. `remotePlatform` (`FRIDA_MCP_REMOTE_PLATFORM`) fills in
+ * the platform of a remote device that cannot report them, such as a Frida Portal.
+ */
+export async function deviceToDetailedInfo(device: frida.Device, remotePlatform?: RemotePlatform): Promise<DeviceInfo> {
   const info = deviceToInfo(device);
   try {
     const params = await device.querySystemParameters();
     info.platform = params.platform as string | undefined;
     info.os = params.os ? JSON.stringify(params.os) : undefined;
     info.arch = params.arch as string | undefined;
+    if (params.access) info.access = params.access;
   } catch {
     // System params not available for all device types
   }
+  if (!info.platform && device.type === 'remote' && remotePlatform) info.platform = remotePlatform;
   return info;
 }

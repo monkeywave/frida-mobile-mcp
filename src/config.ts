@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import type { EvidenceStoreConfig, FridaMcpConfig } from './types.js';
+import type { EvidenceStoreConfig, FridaMcpConfig, RemotePlatform } from './types.js';
 
 /** Tool schema verbosity: `compact` trims descriptions for small context windows. */
 export type SchemaProfile = 'full' | 'compact';
@@ -37,6 +37,16 @@ export interface RuntimeConfig extends FridaMcpConfig {
   remoteCertificate?: string;
   /** Bearer token required by the HTTP transport (`FRIDA_MCP_HTTP_TOKEN`). */
   httpToken?: string;
+  /**
+   * Extra `Host` values (`hostname[:port]`) the HTTP transport accepts, e.g. the public name of a
+   * reverse proxy (`FRIDA_MCP_ALLOWED_HOSTS`, `--allowed-hosts`). Requires `httpToken`.
+   */
+  allowedHosts: string[];
+  /**
+   * Minutes without activity after which the HTTP transport closes an MCP session; 0 disables it
+   * (`FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES`, `--http-session-timeout`).
+   */
+  httpSessionTimeoutMinutes: number;
 }
 
 const DEFAULT_CONFIG: RuntimeConfig = {
@@ -62,6 +72,8 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   schemaProfile: 'full',
   toolProfile: 'full',
   toolsExclude: [],
+  allowedHosts: [],
+  httpSessionTimeoutMinutes: 60,
   snapshots: false,
   evidence: { ...EVIDENCE_DEFAULTS },
 };
@@ -136,7 +148,33 @@ export function parseToolProfile(value: string | undefined, fallback: ToolProfil
 /** Parse a comma-separated glob list (`FRIDA_MCP_TOOLS_EXCLUDE`); entries are trimmed, empties dropped. */
 export function parseToolsExclude(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;
+  return splitList(value);
+}
+
+/** Parse a comma-separated host list (`FRIDA_MCP_ALLOWED_HOSTS`); the HTTP transport validates the entries. */
+export function parseAllowedHosts(value: string): string[] {
+  return splitList(value).map((entry) => entry.toLowerCase());
+}
+
+function splitList(value: string): string[] {
   return value.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+}
+
+const REMOTE_PLATFORMS: readonly RemotePlatform[] = ['android', 'ios', 'linux', 'macos', 'windows'];
+
+function isRemotePlatform(value: string): value is RemotePlatform {
+  return (REMOTE_PLATFORMS as readonly string[]).includes(value);
+}
+
+/** Parse `FRIDA_MCP_REMOTE_PLATFORM`; anything but a known platform falls back to the current value. */
+export function parseRemotePlatform(value: string | undefined, fallback?: RemotePlatform): RemotePlatform | undefined {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) return fallback;
+  if (isRemotePlatform(normalized)) return normalized;
+  console.error(
+    `[frida-mobile-mcp] Warning: FRIDA_MCP_REMOTE_PLATFORM="${value}" is not one of ${REMOTE_PLATFORMS.join('|')}, ignoring`
+  );
+  return fallback;
 }
 
 /**
@@ -162,6 +200,23 @@ export function parsePositiveNumber(
 /** Parse `FRIDA_MCP_MAX_RESPONSE_CHARS`; non-positive or non-numeric values are ignored. */
 export function parseMaxResponseChars(value: string | undefined): number | undefined {
   return parsePositiveNumber('FRIDA_MCP_MAX_RESPONSE_CHARS', value, { integer: true });
+}
+
+/** Minutes for the HTTP session timeout (0 = never), or undefined when `value` is not a non-negative number. */
+export function parseSessionTimeoutMinutes(value: string): number | undefined {
+  const parsed = value.trim() ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/** Parse `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES`; an invalid value warns and falls back to the current one. */
+function parseHttpSessionTimeoutEnv(value: string | undefined, fallback: number): number {
+  if (!nonEmpty(value)) return fallback;
+  const minutes = parseSessionTimeoutMinutes(value as string);
+  if (minutes !== undefined) return minutes;
+  console.error(
+    `[frida-mobile-mcp] Warning: FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES="${value}" is not a non-negative number, using ${fallback}`
+  );
+  return fallback;
 }
 
 /** `1` or `true` (any case) enable a boolean env flag; MCPB hosts render booleans as `true`. */
@@ -207,7 +262,14 @@ function applyEnvOverrides(config: RuntimeConfig): RuntimeConfig {
   config.remoteDevice = nonEmpty(env.FRIDA_MCP_REMOTE) ?? config.remoteDevice;
   config.remoteToken = nonEmpty(env.FRIDA_MCP_REMOTE_TOKEN) ?? config.remoteToken;
   config.remoteCertificate = nonEmpty(env.FRIDA_MCP_REMOTE_CERT) ?? config.remoteCertificate;
+  config.remotePlatform = parseRemotePlatform(env.FRIDA_MCP_REMOTE_PLATFORM, config.remotePlatform);
   config.httpToken = nonEmpty(env.FRIDA_MCP_HTTP_TOKEN) ?? config.httpToken;
+  const envAllowedHosts = nonEmpty(env.FRIDA_MCP_ALLOWED_HOSTS);
+  if (envAllowedHosts) config.allowedHosts = parseAllowedHosts(envAllowedHosts);
+  config.httpSessionTimeoutMinutes = parseHttpSessionTimeoutEnv(
+    env.FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES,
+    config.httpSessionTimeoutMinutes
+  );
   config.snapshots = parseBooleanFlag(env.FRIDA_MCP_SNAPSHOTS) ?? config.snapshots;
   config.evidence = applyEvidenceEnvOverrides(config.evidence ?? {}, env);
   return config;

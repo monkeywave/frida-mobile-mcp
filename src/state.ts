@@ -17,6 +17,8 @@ import type {
 } from './types.js';
 import type { ExposurePolicy } from './tools/tool-gate.js';
 import { scriptUsesJavaBridge } from './agent/script-traits.js';
+import { isDeviceLost } from './device/lost.js';
+import { forgetMobileDevice } from './mobile-mcp/device-resolve.js';
 
 const MAX_RECENT_DETACHES = 20;
 const CLEANUP_INTERVAL_MS = 60_000;
@@ -30,7 +32,8 @@ class ServerState {
   }
 
   deviceManager: frida.DeviceManager;
-  selectedDevice: frida.Device | null = null;
+  private currentDevice: frida.Device | null = null;
+  private lostDeviceId: string | null = null;
   sessions: Map<string, SessionEntry> = new Map();
   hooks: Map<string, HookEntry> = new Map();
   traces: Map<string, TraceEntry> = new Map();
@@ -46,7 +49,8 @@ class ServerState {
   recentDetaches: DetachRecord[] = [];
   private lastCleanupAt: number = 0;
   private cleanupTimer: NodeJS.Timeout | null = null;
-  private crashWatchedDevices: Set<string> = new Set();
+  /** The Device object watched per id; a replugged device is a new object and is watched again. */
+  private crashWatchedDevices: Map<string, frida.Device> = new Map();
   /** Session-global monotonic message counter; see MessageEntry.seq. */
   private messageSeq: number = 0;
   /** Pending waiters resolved as messages arrive; see waitForNewMessages. */
@@ -55,6 +59,41 @@ class ServerState {
   constructor(config: FridaMcpConfig) {
     this.deviceManager = frida.getDeviceManager();
     this.config = config;
+  }
+
+  /** The active device; null when none is selected or the selected one was lost. */
+  get selectedDevice(): frida.Device | null {
+    if (this.currentDevice && isDeviceLost(this.currentDevice)) this.dropSelection(this.currentDevice);
+    return this.currentDevice;
+  }
+
+  set selectedDevice(device: frida.Device | null) {
+    this.currentDevice = device;
+    this.lostDeviceId = null;
+  }
+
+  /**
+   * Id of the selected device, kept when that device was lost so that it is looked up again by id
+   * instead of silently switching to another device.
+   */
+  get selectedDeviceId(): string | null {
+    return this.selectedDevice?.id ?? this.lostDeviceId;
+  }
+
+  private dropSelection(device: frida.Device): void {
+    if (this.currentDevice !== device) return;
+    this.currentDevice = null;
+    this.lostDeviceId = device.id;
+  }
+
+  /** Drop everything remembered about a lost device; a newer Device with the same id is kept. */
+  private forgetLostDevice(device: frida.Device): void {
+    this.dropSelection(device);
+    if (this.crashWatchedDevices.get(device.id) !== device) return;
+    this.crashWatchedDevices.delete(device.id);
+    this.devicePlatforms.delete(device.id);
+    forgetMobileDevice(device.id);
+    log('info', `Device ${device.id} was lost; it will be looked up again when it is next used`);
   }
 
   generateId(): string {
@@ -217,12 +256,14 @@ class ServerState {
   /**
    * Find a session by target name or pid. When `realm` is given, only a session attached in
    * that realm matches (a native and an emulated session to the same pid are distinct);
-   * without it any realm matches, as before.
+   * without it any realm matches, as before. Likewise `deviceId` restricts the match to
+   * sessions on that device: the same app or pid may be instrumented on several devices.
    */
-  findSessionByTarget(target: string, realm?: SessionRealm): SessionEntry | undefined {
+  findSessionByTarget(target: string, realm?: SessionRealm, deviceId?: string): SessionEntry | undefined {
     for (const session of this.sessions.values()) {
       const targetMatches = session.target === target || session.pid.toString() === target;
-      if (targetMatches && sessionIsInRealm(session, realm)) {
+      const deviceMatches = deviceId === undefined || session.deviceId === deviceId;
+      if (targetMatches && deviceMatches && sessionIsInRealm(session, realm)) {
         return session;
       }
     }
@@ -264,15 +305,18 @@ class ServerState {
     log('warn', `Process ${crash.processName} (PID ${crash.pid}) crashed on ${deviceId}: ${crash.summary}`);
   }
 
-  /** Subscribe to `processCrashed` exactly once per device. */
+  /** Subscribe to `processCrashed` (and `lost`) exactly once per device, until that device is lost. */
   watchDeviceCrashes(device: frida.Device): void {
-    if (this.crashWatchedDevices.has(device.id)) return;
-    this.crashWatchedDevices.add(device.id);
+    const watched = this.crashWatchedDevices.get(device.id);
+    if (watched && !isDeviceLost(watched)) return;
+    if (watched) this.forgetLostDevice(watched);
+    this.crashWatchedDevices.set(device.id, device);
     try {
       device.processCrashed.connect((crash: frida.Crash) => {
         const summary = toCrashSummary(crash);
         if (summary) this.recordCrash(device.id, summary);
       });
+      device.lost?.connect(() => this.forgetLostDevice(device));
     } catch (err) {
       this.crashWatchedDevices.delete(device.id);
       log('debug', `Could not subscribe to crash events on ${device.id}: ${String(err)}`);

@@ -16,7 +16,7 @@ import { responseFormatSchema } from '../constants.js';
 import { createAgentScript, isFridaCompileBundle } from '../agent/script-factory.js';
 import { compileEsmAgent, compiledBundleUsesJavaBridge } from '../agent/compiler.js';
 import { detectScriptKind, validateScriptSource as runScriptValidation, type ValidateScriptResult } from './validate.js';
-import { attachScriptSinks } from '../helpers/script-sink.js';
+import { attachScriptSinks, createInitialMessageCollector } from '../helpers/script-sink.js';
 import type { BridgeName } from '../agent/bridges.js';
 
 export type SourceKind = 'auto' | 'classic' | 'esm' | 'bundle';
@@ -262,7 +262,8 @@ export function registerScriptTool(server: McpServer, deviceManager: DeviceManag
           usesJavaBridge: prepared.kind === 'classic' ? undefined : compiledBundleUsesJavaBridge(prepared.source),
         });
         const scriptId = state.generateId();
-        const messages: Array<Record<string, unknown>> = [];
+        const collector = createInitialMessageCollector();
+        const { messages } = collector;
         const sourceSha256 = sha256Hex(scriptSource);
 
         const scriptEntry = {
@@ -280,7 +281,7 @@ export function registerScriptTool(server: McpServer, deviceManager: DeviceManag
         // send/error message with full error fidelity (stack/file/line/column), while
         // mirroring each entry into the inline `messages` returned from this call.
         attachScriptSinks(script, sessionEntry.id, scriptId, {
-          onEntry: (entry) => messages.push({ type: entry.type, payload: entry.payload }),
+          onEntry: collector.onEntry,
         });
 
         try {
@@ -297,6 +298,8 @@ export function registerScriptTool(server: McpServer, deviceManager: DeviceManag
           // entry behind in the session — it would show up forever in get_status/get_messages.
           sessionEntry.scripts.delete(scriptId);
           throw err;
+        } finally {
+          collector.stop();
         }
 
         const scriptHash = sourceSha256.slice(0, 16);

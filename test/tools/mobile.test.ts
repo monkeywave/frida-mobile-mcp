@@ -131,6 +131,22 @@ describe('mobile_action MCP tool', () => {
     expect(callTool).toHaveBeenCalledWith('mobile_list_elements_on_screen', { device: 'emulator-9999' });
   });
 
+  it('returns SESSION_NOT_FOUND for an unknown session_id instead of acting on any device', async () => {
+    const parsed = await callJson(client, 'mobile_action', { action: 'mobile_take_screenshot', session_id: 'gone' });
+
+    expect(parsed.error.code).toBe('SESSION_NOT_FOUND');
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('reports a device outside allowedDevices as DEVICE_NOT_ALLOWED', async () => {
+    getState().config.allowedDevices = ['PIXEL7ABC123'];
+
+    const parsed = await callJson(client, 'mobile_action', { action: 'mobile_take_screenshot', params: { device: 'OTHER' } });
+
+    expect(parsed.error.code).toBe('DEVICE_NOT_ALLOWED');
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it('maps a missing mobile-mcp install to MOBILE_MCP_UNAVAILABLE', async () => {
     callTool.mockRejectedValue(new Error('Cannot find module @mobilenext/mobile-mcp (ENOENT)'));
 

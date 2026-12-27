@@ -149,6 +149,20 @@ describe('advanced device tools', () => {
       expect(body.result.device).toEqual(DEVICE_INFO);
     });
 
+    it.each([
+      ['jailed', '{"id":"android"}', 1],
+      ['full', '{"id":"android"}', 0],
+      ['jailed', '{"id":"ios"}', 0],
+    ])('access %s on %s yields %i limitation(s)', async (access, os, count) => {
+      deviceManager.getDeviceInfo.mockResolvedValue({ ...DEVICE_INFO, os, access });
+
+      for (const tool of ['get_device_info', 'select_device']) {
+        const body = await callJson(harness.client, tool, { device_id: 'dev1' });
+        const limitations = (body.limitations ?? []).filter((l: string) => l.includes('debuggable apps'));
+        expect(limitations).toHaveLength(count);
+      }
+    });
+
     it('falls back to the selected device', async () => {
       getState().selectedDevice = device as any;
 

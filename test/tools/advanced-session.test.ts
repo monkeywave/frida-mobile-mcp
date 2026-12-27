@@ -10,6 +10,8 @@ vi.mock('frida', () => ({
 import { registerAdvancedSessionTools } from '../../src/tools/advanced/session.js';
 import { initState, getState } from '../../src/state.js';
 import { rateLimiter } from '../../src/helpers/rate-limiter.js';
+import { FritapCapture } from '../../src/fritap/capture.js';
+import { trackCapture } from '../../src/fritap/tool.js';
 import {
   makeMcpHarness,
   callJson,
@@ -54,8 +56,9 @@ describe('advanced session tools', () => {
     it('spawns, attaches and registers a suspended session', async () => {
       const body = await callJson(harness.client, 'spawn_process', { program: TARGET });
 
-      expect(device.spawn).toHaveBeenCalledWith(TARGET);
-      expect(device.attach).toHaveBeenCalledWith(SPAWNED_PID);
+      expect(device.spawn).toHaveBeenCalledWith(TARGET, undefined, expect.anything());
+      expect(device.attach).toHaveBeenCalledWith(SPAWNED_PID, {}, expect.anything());
+      expect(device.resume).not.toHaveBeenCalled();
       expect(body.result.pid).toBe(SPAWNED_PID);
       expect(body.result.status).toBe('suspended');
 
@@ -88,8 +91,8 @@ describe('advanced session tools', () => {
     it('spawn_process attaches with realm=emulated and reports it', async () => {
       const body = await callJson(harness.client, 'spawn_process', { program: TARGET, realm: 'emulated' });
 
-      expect(device.spawn).toHaveBeenCalledWith(TARGET);
-      expect(device.attach).toHaveBeenCalledWith(SPAWNED_PID, { realm: 'emulated' });
+      expect(device.spawn).toHaveBeenCalledWith(TARGET, undefined, expect.anything());
+      expect(device.attach).toHaveBeenCalledWith(SPAWNED_PID, { realm: 'emulated' }, expect.anything());
       expect(body.result.realm).toBe('emulated');
       expect(Array.from(getState().sessions.values())[0].realm).toBe('emulated');
     });
@@ -110,10 +113,10 @@ describe('advanced session tools', () => {
       expect(body.error.code).toBeTypeOf('string');
     });
 
-    it('attach_process defaults to native and keeps the plain attach call', async () => {
+    it('attach_process defaults to native and sends no realm option', async () => {
       const body = await callJson(harness.client, 'attach_process', { target: 1234 });
 
-      expect(device.attach.mock.calls[0]).toEqual([1234]);
+      expect(device.attach.mock.calls[0]).toEqual([1234, {}, expect.anything()]);
       expect(body.result.realm).toBe('native');
       expect(Array.from(getState().sessions.values())[0].realm).toBe('native');
     });
@@ -121,7 +124,7 @@ describe('advanced session tools', () => {
     it('attach_process passes realm=emulated to device.attach', async () => {
       const body = await callJson(harness.client, 'attach_process', { target: 1234, realm: 'emulated' });
 
-      expect(device.attach).toHaveBeenCalledWith(1234, { realm: 'emulated' });
+      expect(device.attach).toHaveBeenCalledWith(1234, { realm: 'emulated' }, expect.anything());
       expect(body.result.realm).toBe('emulated');
     });
 
@@ -145,12 +148,53 @@ describe('advanced session tools', () => {
     });
   });
 
+  describe('shared session path', () => {
+    const fillSessions = () => {
+      seedSession(getState(), [], { id: 'a' });
+      seedSession(getState(), [], { id: 'b' });
+    };
+
+    it.each([
+      ['spawn_process', { program: TARGET }],
+      ['attach_process', { target: 1234 }],
+    ])('%s refuses at the session limit before touching the device', async (tool, args) => {
+      fillSessions();
+      const body = await callJson(harness.client, tool, args);
+
+      expect(body.error.message).toMatch(/Maximum session limit/);
+      expect(device.spawn).not.toHaveBeenCalled();
+      expect(device.attach).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['spawn_process', { program: TARGET }],
+      ['attach_process', { target: 1234 }],
+    ])('%s records why the session was detached', async (tool, args) => {
+      const { result } = await callJson(harness.client, tool, args);
+      const crash = { pid: result.pid, processName: TARGET, summary: 'SIGSEGV', report: '' };
+      device._session.detached.connect.mock.calls[0][0]('process-terminated', crash);
+
+      expect(getState().sessions.size).toBe(0);
+      expect(getState().recentDetaches[0]).toMatchObject({
+        sessionId: result.session_id, reason: 'process-terminated', crash: { summary: 'SIGSEGV' },
+      });
+    });
+
+    it('attach_process always opens a new session and never spawns', async () => {
+      const first = await callJson(harness.client, 'attach_process', { target: 1234 });
+      const second = await callJson(harness.client, 'attach_process', { target: 1234 });
+
+      expect(second.result.session_id).not.toBe(first.result.session_id);
+      expect(device.spawn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('attach_process', () => {
     it('attaches directly to a numeric pid', async () => {
       const body = await callJson(harness.client, 'attach_process', { target: 1234 });
 
       expect(device.enumerateProcesses).not.toHaveBeenCalled();
-      expect(device.attach).toHaveBeenCalledWith(1234);
+      expect(device.attach).toHaveBeenCalledWith(1234, {}, expect.anything());
       expect(body.result.pid).toBe(1234);
       expect(getState().sessions.size).toBe(1);
     });
@@ -160,7 +204,7 @@ describe('advanced session tools', () => {
 
       const body = await callJson(harness.client, 'attach_process', { target: TARGET });
 
-      expect(device.attach).toHaveBeenCalledWith(555);
+      expect(device.attach).toHaveBeenCalledWith(555, {}, expect.anything());
       expect(body.result.pid).toBe(555);
     });
 
@@ -177,6 +221,15 @@ describe('advanced session tools', () => {
   describe('resume_process', () => {
     it('resumes on the selected device', async () => {
       getState().selectedDevice = device as any;
+
+      const body = await callJson(harness.client, 'resume_process', { pid: SPAWNED_PID });
+
+      expect(device.resume).toHaveBeenCalledWith(SPAWNED_PID);
+      expect(body.result.status).toBe('resumed');
+    });
+
+    it('uses the replugged device when the selected one was lost', async () => {
+      getState().selectedDevice = makeDevice({ isLost: () => true }) as any;
 
       const body = await callJson(harness.client, 'resume_process', { pid: SPAWNED_PID });
 
@@ -241,6 +294,18 @@ describe('advanced session tools', () => {
       await callJson(harness.client, 'detach_session', { session_id: entry.id });
 
       expect(order).toEqual(['third', 'second', 'first']);
+    });
+
+    it('suggests find_tls_process when a friTap capture ended without keys or records', async () => {
+      const script = fakeScript();
+      const entry = seedSession(getState(), [scriptEntry('fritap-empty', script, 'fritap')]);
+      entry.session = makeSession() as any;
+      const search = { target: TARGET, device: entry.deviceId };
+      trackCapture(entry.id, 'fritap-empty', script as any, new FritapCapture({}), 0, search);
+
+      const body = await callJson(harness.client, 'detach_session', { session_id: entry.id });
+
+      expect(body.suggested_next).toContainEqual(expect.objectContaining({ tool: 'find_tls_process', args: search }));
     });
 
     it('reports SESSION_NOT_FOUND for an unknown session', async () => {

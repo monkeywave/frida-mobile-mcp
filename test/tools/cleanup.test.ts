@@ -7,7 +7,7 @@ import { loadConfig } from '../../src/config.js';
 import type { DeviceManager } from '../../src/device/manager.js';
 import { recordJavaBridgeUsage } from '../../src/agent/script-traits.js';
 import { FritapCapture } from '../../src/fritap/capture.js';
-import { stopFritapCapture, trackCapture } from '../../src/fritap/tool.js';
+import { stopFritapCapture, tlsProcessSearchFor, trackCapture } from '../../src/fritap/tool.js';
 import {
   callJson,
   fakeScript,
@@ -212,6 +212,48 @@ describe('unload ordering for Java-bridge scripts', () => {
     expect(Array.from(session.scripts.keys())).toEqual(['native']);
   });
 
+  it('a partial cascade failure lists the scripts already unloaded and keeps the rest', async () => {
+    const order: string[] = [];
+    const state = getState();
+    const failing = fakeScript({ failWith: 'agent is busy' });
+    recordJavaBridgeUsage(failing, true);
+    const session = seedSession(state, [
+      scriptEntry('old', javaScript('old', order)),
+      scriptEntry('mid', failing),
+      scriptEntry('new', javaScript('new', order)),
+    ]);
+    seedHook(state, 'hook-new', 'new');
+    seedHook(state, 'hook-mid', 'mid');
+
+    const parsed = await callJson(client, 'unload_script', { session_id: SESSION_ID, script_id: 'old', cascade: true });
+
+    expect(parsed.error.message).toContain('agent is busy');
+    expect(parsed.error.message).toContain('Already unloaded: new.');
+    expect(parsed.error.context).toMatchObject({ session_id: SESSION_ID, script_id: 'old', failed_script_id: 'mid' });
+    expect(parsed.error.details.partial_observation.cascaded_scripts).toEqual([
+      { script_id: 'new', name: 'hook:new', removed_hooks: 1, removed_traces: 0, removed_coverage: 0, removed_oracles: 0 },
+    ]);
+    expect(order).toEqual(['new']);
+    expect(Array.from(session.scripts.keys())).toEqual(['old', 'mid']);
+    expect(Array.from(state.hooks.keys())).toEqual(['hook-mid']);
+  });
+
+  it('a cascade that fails on the requested script lists every newer script it unloaded', async () => {
+    const order: string[] = [];
+    const failing = fakeScript({ failWith: 'agent is busy' });
+    recordJavaBridgeUsage(failing, true);
+    seedSession(getState(), [
+      scriptEntry('old', failing),
+      scriptEntry('mid', javaScript('mid', order)),
+      scriptEntry('new', javaScript('new', order)),
+    ]);
+
+    const parsed = await callJson(client, 'unload_script', { session_id: SESSION_ID, script_id: 'old', cascade: true });
+
+    expect(parsed.error.context.failed_script_id).toBe('old');
+    expect(parsed.error.details.partial_observation.cascaded_scripts.map((c: Json) => c.script_id)).toEqual(['new', 'mid']);
+  });
+
   it('unloads the newest Java-bridge script or a non-bridge script without a guard', async () => {
     const order: string[] = [];
     seedSession(getState(), [
@@ -258,6 +300,31 @@ describe('unload ordering for Java-bridge scripts', () => {
       script_id: 'fritap-1',
       stats: { records: 3, per_library: { libssl: { read: 2, write: 1, bytes: 42 } } },
     });
+  });
+
+  it.each([
+    ['no keys', 0, ['find_tls_process']],
+    ['keys', 2, []],
+  ])('stop_instrumentation after a capture with %s suggests %j', async (_name, keylogLines, expected) => {
+    const script = javaScript('fritap-empty', []);
+    const entry = seedSession(getState(), [scriptEntry('fritap-empty', script, 'fritap')]);
+    const capture = new FritapCapture({});
+    trackCapture(SESSION_ID, 'fritap-empty', script as any, capture, 0, tlsProcessSearchFor(entry));
+    capture.stats.keylog_lines = keylogLines;
+
+    const parsed = await callJson(client, 'stop_instrumentation', { session_id: SESSION_ID });
+
+    const searches = parsed.suggested_next.filter((s: Json) => s.tool === 'find_tls_process');
+    expect(searches.map((s: Json) => s.tool)).toEqual(expected);
+    if (expected.length > 0) expect(searches[0].args).toEqual({ target: entry.target, device: entry.deviceId });
+    expect(parsed.result.fritap_captures[0].no_tls_seen !== undefined).toBe(expected.length > 0);
+  });
+
+  it('tlsProcessSearchFor searches by package, else by PID, and only on Android', () => {
+    const base = { pid: 42, deviceId: 'd', platform: 'android' as const };
+    expect(tlsProcessSearchFor({ ...base, target: 'com.example.app:remote' })).toEqual({ target: 'com.example.app:remote', device: 'd' });
+    expect(tlsProcessSearchFor({ ...base, target: 'RC4 Demo' })).toEqual({ target: '42', device: 'd' });
+    expect(tlsProcessSearchFor({ ...base, target: 'com.example.app', platform: 'ios' })).toBeUndefined();
   });
 
   it('unload_script of a friTap capture returns its final stats', async () => {
@@ -320,6 +387,76 @@ describe('unload ordering for Java-bridge scripts', () => {
     expect(parsed.result.fritap_captures[0]).toMatchObject({ script_id: 'fritap-gone', stats: { keylog_lines: 9 } });
     const again = await callJson(client, 'stop_instrumentation', { session_id: SESSION_ID });
     expect(again.error.code).toBe('SESSION_NOT_FOUND');
+  });
+});
+
+describe('stop_instrumentation by target across devices', () => {
+  const TARGET_APP = 'com.example.app';
+  let client: McpHarness['client'];
+  let close: McpHarness['close'];
+
+  beforeAll(async () => {
+    initState(loadConfig({ mobileMcp: { enabled: false } } as any));
+    ({ client, close } = await makeMcpHarness((server) => registerCleanupTool(server)));
+  });
+
+  afterAll(async () => {
+    await close();
+    getState().stopCleanupTimer();
+  });
+
+  beforeEach(() => {
+    const state = getState();
+    state.sessions.clear();
+    state.selectedDevice = null;
+    seedSession(state, [], { id: 'on-a', deviceId: 'dev-a', pid: 1 });
+    seedSession(state, [], { id: 'on-b', deviceId: 'dev-b', pid: 2 });
+  });
+
+  const remaining = () => Array.from(getState().sessions.keys());
+
+  it('stops the session on the given device, even when another device is selected', async () => {
+    getState().selectedDevice = { id: 'dev-a' } as any;
+    const parsed = await callJson(client, 'stop_instrumentation', { target: TARGET_APP, device: 'dev-b' });
+    expect(parsed.result.cleaned_sessions).toEqual(['on-b']);
+    expect(remaining()).toEqual(['on-a']);
+  });
+
+  it('falls back to the selected device', async () => {
+    getState().selectedDevice = { id: 'dev-b' } as any;
+    const parsed = await callJson(client, 'stop_instrumentation', { target: TARGET_APP });
+    expect(parsed.result.cleaned_sessions).toEqual(['on-b']);
+  });
+
+  it.each([null, { id: 'dev-c' }])('lists the candidates and stops nothing when the selected device (%o) does not decide', async (selected) => {
+    getState().selectedDevice = selected as any;
+    const parsed = await callJson(client, 'stop_instrumentation', { target: TARGET_APP });
+    expect(parsed.error).toMatchObject({ code: 'AMBIGUOUS_TARGET', category: 'request', retryable: false });
+    expect(parsed.error.context.candidates).toEqual([
+      { session_id: 'on-a', device_id: 'dev-a', target: TARGET_APP, pid: 1 },
+      { session_id: 'on-b', device_id: 'dev-b', target: TARGET_APP, pid: 2 },
+    ]);
+    expect(remaining()).toEqual(['on-a', 'on-b']);
+  });
+
+  it('needs no device when only one device matches, whatever is selected', async () => {
+    getState().sessions.delete('on-a');
+    getState().selectedDevice = { id: 'dev-a' } as any;
+    const parsed = await callJson(client, 'stop_instrumentation', { target: TARGET_APP });
+    expect(parsed.result.cleaned_sessions).toEqual(['on-b']);
+  });
+
+  it('returns SESSION_NOT_FOUND with the candidates when the given device has no such session', async () => {
+    const parsed = await callJson(client, 'stop_instrumentation', { target: TARGET_APP, device: 'dev-c' });
+    expect(parsed.error.code).toBe('SESSION_NOT_FOUND');
+    expect(parsed.error.context.candidates).toHaveLength(2);
+    expect(remaining()).toHaveLength(2);
+  });
+
+  it('rejects all=true together with device instead of stopping every device', async () => {
+    const parsed = await callJson(client, 'stop_instrumentation', { all: true, device: 'dev-a' });
+    expect(parsed.error.code).toBe('INVALID_ARGUMENT');
+    expect(remaining()).toHaveLength(2);
   });
 });
 

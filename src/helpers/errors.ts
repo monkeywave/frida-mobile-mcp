@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { gadgetInstallHint } from './jailed-android.js';
 import type { ErrorCategory, ErrorDetails, ErrorResponse, RecoveryAction } from '../types.js';
 
 /** Optional classification overrides; defaults are derived from the error code. */
@@ -30,6 +31,9 @@ const ERROR_CLASSIFICATION: Record<string, { category: ErrorCategory; retryable:
   DEVICE_NOT_FOUND: { category: 'capability', retryable: false },
   MOBILE_MCP_UNAVAILABLE: { category: 'capability', retryable: false },
   FRITAP_AGENT_UNAVAILABLE: { category: 'capability', retryable: false },
+  FRIDA_SERVER_NOT_RUNNING: { category: 'capability', retryable: false },
+  GADGET_MISSING: { category: 'capability', retryable: false },
+  APP_NOT_DEBUGGABLE: { category: 'capability', retryable: false },
   PLATFORM_UNSUPPORTED: { category: 'capability', retryable: false },
   RPC_TIMEOUT: { category: 'timeout', retryable: true },
   FRIDA_TIMEOUT: { category: 'timeout', retryable: true },
@@ -293,13 +297,103 @@ export class FritapAgentUnavailableError extends FridaMcpError {
   }
 }
 
+export class FridaServerNotRunningError extends FridaMcpError {
+  constructor(message: string) {
+    super(
+      'FRIDA_SERVER_NOT_RUNNING',
+      message,
+      [
+        { tool: 'frida_server_status', reason: 'Android: check frida-server and get the matching download URL' },
+        { tool: 'get_device_info', reason: 'Check the access mode (full or jailed)' },
+        {
+          action: 'user_intervention',
+          message: 'Start a frida-server matching frida-node on the device (Android: frida_server_start, needs root). ' +
+            'On a non-rooted Android device this operation is not available; attaching to and spawning debuggable apps is.',
+        },
+      ]
+    );
+  }
+}
+
+/** Attach/spawn without frida-server needs a gadget file on the host, and Frida did not find it. */
+export class GadgetMissingError extends FridaMcpError {
+  constructor(message: string, gadgetPath: string) {
+    super(
+      'GADGET_MISSING',
+      message,
+      [
+        { action: 'user_intervention', message: `${gadgetInstallHint(gadgetPath)} On a rooted device, start frida-server instead.` },
+        { tool: 'frida_server_status', reason: 'Get the device ABI and the matching gadget and frida-server URLs' },
+      ],
+      { gadget_path: gadgetPath }
+    );
+  }
+}
+
+export class AppNotDebuggableError extends FridaMcpError {
+  constructor(message: string) {
+    super(
+      'APP_NOT_DEBUGGABLE',
+      message,
+      [
+        {
+          action: 'user_intervention',
+          message: 'Without frida-server only apps built with android:debuggable="true" can be instrumented. ' +
+            'Use a debug build of the app, or a rooted device/emulator running frida-server.',
+        },
+        { tool: 'frida_server_status', reason: 'On a rooted device: check why frida-server is not reachable' },
+      ]
+    );
+  }
+}
+
+/** Errors frida-core 17.32 raises on the frida-server-less Android path (droidy-host-session.vala, injector.vala). */
+function errorFromJailedAndroid(message: string): FridaMcpError | null {
+  const gadgetPath = /Need Gadget to attach on jailed Android; its default location is: (.+)/.exec(message)?.[1];
+  if (gadgetPath) return new GadgetMissingError(message, gadgetPath);
+  if (message.includes('only debuggable apps are supported on jailed Android')) return new AppNotDebuggableError(message);
+  return null;
+}
+
+/** `error.code` set by frida-node >= 17.32.2; undefined on older versions and non-Frida errors. */
+function fridaErrorCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Classify by Frida's own error code, which does not depend on the message wording. */
+function errorFromFridaCode(code: string | undefined, message: string): FridaMcpError | null {
+  switch (code) {
+    case 'process-not-found':
+    case 'executable-not-found':
+      return new ProcessNotFoundError(message);
+    case 'server-not-running':
+      return new FridaServerNotRunningError(message);
+    case 'timed-out':
+      return new FridaMcpError('FRIDA_TIMEOUT', message, [
+        { tool: 'get_status', reason: 'Check current state, then retry' },
+      ]);
+    default:
+      return null;
+  }
+}
+
 export function wrapFridaError(err: unknown): FridaMcpError {
   if (err instanceof FridaMcpError) return err;
 
   const message = err instanceof Error ? err.message : String(err);
 
-  if (message.includes('unable to find device')) {
+  const jailed = errorFromJailedAndroid(message);
+  if (jailed) return jailed;
+
+  const byCode = errorFromFridaCode(fridaErrorCode(err), message);
+  if (byCode) return byCode;
+
+  if (/unable to find device|device not found/i.test(message)) {
     return new DeviceNotFoundError();
+  }
+  if (/unable to connect to remote frida-server/i.test(message)) {
+    return new FridaServerNotRunningError(message);
   }
   if (message.includes('unable to find process')) {
     return new ProcessNotFoundError(message);

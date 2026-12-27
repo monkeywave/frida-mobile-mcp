@@ -18,13 +18,14 @@ vi.mock('../../src/agent/script-factory.js', () => ({ createAgentScript: vi.fn()
 
 import frida from 'frida';
 import { createAgentScript } from '../../src/agent/script-factory.js';
-import { configureFritapAgent } from '../../src/fritap/agent-loader.js';
+import { configureFritapAgent, locateFritapAgent } from '../../src/fritap/agent-loader.js';
 import {
   EARLY_RESUME_LIMITATION,
   resolveCaptureStartMode,
   runCaptureTls,
   START_TIMEOUT_RETRY_NOTE,
   stopFritapCapture,
+  takeFinalFritapStats,
   type CaptureTlsArgs,
 } from '../../src/fritap/tool.js';
 import { isAppStartTimeoutFailure, shouldRetrySuspendedStart } from '../../src/fritap/start-recovery.js';
@@ -465,5 +466,82 @@ describe('runCaptureTls start order', () => {
     await runCaptureTls(deviceManager, { ...ARGS, ...overrides }, RUN);
 
     expect(vi.mocked(configureFritapAgent).mock.calls[0][1]).toMatchObject({ spawned });
+  });
+});
+
+describe('runCaptureTls agent_ready and session loss', () => {
+  const READY_AGENT = { path: '/x/fritap_agent.js', source: 'var T = "agent_ready";', version: '2.7.2', origin: 'python' as const };
+  let device: FakeDevice;
+
+  beforeEach(() => {
+    initState({ ...TEST_CONFIG });
+    rateLimiter.reset();
+    vi.mocked(frida.Cancellable.withTimeout).mockImplementation(() => ({ isCancelled: false }) as any);
+    device = makeDevice();
+    device.enumerateProcesses.mockImplementation(async (options?: { pids?: number[] }) => (options?.pids ?? []).map((pid) => ({ pid, name: 'app' })));
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const session of getState().sessions.values()) {
+      for (const id of session.scripts.keys()) await stopFritapCapture(id);
+    }
+    getState().stopCleanupTimer();
+    vi.mocked(createAgentScript).mockReset();
+  });
+
+  function useAgentScript() {
+    const onMessage: Array<(m: unknown, d: Buffer | null) => void> = [];
+    const onDestroyed: Array<() => void> = [];
+    const script = { ...fakeAgentScript(), message: { connect: vi.fn((h) => onMessage.push(h)) }, destroyed: { connect: vi.fn((h) => onDestroyed.push(h)) } };
+    vi.mocked(createAgentScript).mockResolvedValue(script as any);
+    return {
+      script,
+      send: (payload: unknown) => onMessage.forEach((h) => h({ type: 'send', payload }, null)),
+      destroy: () => onDestroyed.forEach((h) => h()),
+    };
+  }
+
+  it('resumes only after agent_ready', async () => {
+    vi.mocked(locateFritapAgent).mockResolvedValueOnce(READY_AGENT);
+    const agent = useAgentScript();
+    const run = runCaptureTls(makeDeviceManager(device) as any, ARGS, RUN);
+    await vi.waitFor(() => expect(agent.script.load).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(device.resume).not.toHaveBeenCalled();
+    agent.send({ contentType: 'agent_ready' });
+    await run;
+    expect(device.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes anyway after the timeout, inside the start budget', async () => {
+    vi.useFakeTimers();
+    vi.mocked(locateFritapAgent).mockResolvedValueOnce(READY_AGENT);
+    useAgentScript();
+    const run = runCaptureTls(makeDeviceManager(device) as any, ARGS, RUN);
+    await vi.advanceTimersByTimeAsync(3_900);
+    expect(device.resume).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(device.resume).toHaveBeenCalledTimes(1);
+    await vi.runAllTimersAsync();
+    await run;
+  });
+
+  it('a lost session finishes the capture once, also while a stop is running', async () => {
+    const agent = useAgentScript();
+    const result: any = await runCaptureTls(makeDeviceManager(device) as any, ARGS, RUN);
+    const { session_id, script_id } = result.result;
+    agent.script.unload.mockImplementation(async () => { agent.destroy(); throw new Error('Script is destroyed'); });
+    await stopFritapCapture(script_id);
+    expect(takeFinalFritapStats(session_id)).toHaveLength(1);
+    agent.destroy();
+    expect(takeFinalFritapStats(session_id)).toEqual([]);
+  });
+
+  it('merges the user patterns over the pip defaults for the agent', async () => {
+    vi.mocked(locateFritapAgent).mockResolvedValueOnce({ ...READY_AGENT, source: '', defaultPatterns: { a: { x: 1, y: 1 } } });
+    useAgentScript();
+    await runCaptureTls(makeDeviceManager(device) as any, { ...ARGS, patterns: '{"a":{"y":2}}' }, RUN);
+    expect(vi.mocked(configureFritapAgent).mock.lastCall?.[1].patterns).toEqual({ a: { x: 1, y: 2 } });
   });
 });

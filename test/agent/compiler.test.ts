@@ -18,7 +18,7 @@ import {
   installLocalPackage,
   patchProjectJavaBridge,
 } from '../../src/agent/compiler.js';
-import { isJavaBridgeThreadDetachSkipped } from '../../src/agent/java-bridge-patch.js';
+import { CLASS_INIT_PROBE_MARKER, isJavaBridgeThreadDetachSkipped } from '../../src/agent/java-bridge-patch.js';
 import { isFridaCompileBundle } from '../../src/agent/script-factory.js';
 import { ScriptError } from '../../src/helpers/errors.js';
 
@@ -144,6 +144,14 @@ describe('Java bridge unload workaround in the compiler project', () => {
     writeFileSync(installedIndex(), 'export default {};\n');
     expect(patchProjectJavaBridge(root)).toBe('pattern-not-found');
     expect(readFileSync(installedIndex(), 'utf8')).toBe('export default {};\n');
+  });
+
+  it('replaces the class-init probe of bridge 7.1.0 in lib/android.js', () => {
+    installLocalPackage(root, packageName, src, 'linux');
+    const androidFile = path.join(root, 'node_modules', packageName, 'lib', 'android.js');
+    writeFileSync(androidFile, "env.getFieldId(classRef, 'x', 'Z');\nenv.exceptionClear();\n");
+    expect(patchProjectJavaBridge(root)).toBe('patched');
+    expect(readFileSync(androidFile, 'utf8')).toBe(`${CLASS_INIT_PROBE_MARKER} env.getMethodId(classRef, "hashCode", "()I");\nenv.exceptionClear();\n`);
   });
 
   it('still links other bridges', () => {

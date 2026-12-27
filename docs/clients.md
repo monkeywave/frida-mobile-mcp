@@ -15,6 +15,7 @@ The server entry is the same for every client: run `npx -y frida-mobile-mcp` and
 - [Windsurf](#windsurf)
 - [Codex](#codex)
 - [HTTP mode](#http-mode)
+- [Non-rooted Android](#non-rooted-android)
 - [Remote frida-server](#remote-frida-server)
 - [Version matching](#version-matching)
 - [Running next to other MCP servers](#running-next-to-other-mcp-servers)
@@ -48,6 +49,8 @@ Options:
   --host <addr>            HTTP bind address (default: 127.0.0.1)
   --port <n>               HTTP port; 0 picks a free port
   --http-token <token>     Bearer token for HTTP clients (or FRIDA_MCP_HTTP_TOKEN)
+  --allowed-hosts <list>   Extra Host names to accept, hostname[:port] (or FRIDA_MCP_ALLOWED_HOSTS)
+  --http-session-timeout <minutes>  Close idle HTTP sessions, 0 disables (default: 60; or FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES)
 ```
 
 ### doctor
@@ -57,7 +60,7 @@ Options:
 - Node.js >= 22.12
 - the frida native binding loads
 - `adb` is on `PATH` and lists devices
-- Frida devices, and whether frida-server is reachable on each USB device, with hints when the frida-server version does not match the bundled frida-node
+- Frida devices, and whether frida-server is reachable on each USB device (access `full` or `jailed`; for a jailed Android device also whether the gadget file is present), with hints when the frida-server version does not match the bundled frida-node
 - bridge bundles are present
 - `fritap` on `PATH` (optional)
 - the config file at `~/.config/frida-mobile-mcp/config.json`
@@ -295,13 +298,50 @@ curl -X DELETE http://127.0.0.1:3000/mcp \
   -H "Mcp-Session-Id: <session-id>"
 ```
 
+A client that disappears without `DELETE` leaves its session behind. The server closes a session after 60 minutes without activity; change this with `--http-session-timeout <minutes>` or `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES` (`0` disables it). A session with an open SSE stream or a running request is never closed. Later requests with a closed session's id get 404, and the client has to `initialize` again. Frida sessions, hooks and captures belong to the server process, so they keep running and a new MCP session can use them.
+
 ### Security
 
 - The server binds to `127.0.0.1` by default. Only local clients can reach it.
 - A Bearer token (`--http-token` or `FRIDA_MCP_HTTP_TOKEN`) is required when `--host` is anything other than a loopback address; the server refuses to start without one. Set one on loopback too if other users share the machine.
-- `Host` and `Origin` request headers are validated against the bound host to block DNS rebinding from a browser.
-- There is no TLS. For access across a network, put the server behind a reverse proxy that terminates HTTPS, or tunnel over SSH.
+- `Host` and `Origin` request headers are validated against the bound host to block DNS rebinding from a browser. With a wildcard bind (`--host 0.0.0.0` or `::`) the machine's own interface IP addresses and the loopback names are accepted, so `http://192.168.1.10:3000/mcp` works; DNS names are rejected with 403 unless listed.
+- `--allowed-hosts` / `FRIDA_MCP_ALLOWED_HOSTS` lists further names, comma-separated, as `hostname[:port]` without a scheme or wildcard (case-insensitive). An entry without a port matches the bare name and the name with the server's own port; list any other port explicitly. A token is required whenever hosts are listed, even on loopback, because a reverse proxy makes the server reachable from outside.
+- There is no TLS. For access across a network, put the server behind a reverse proxy that terminates HTTPS, or tunnel over SSH. Behind a proxy that forwards the original `Host`, list its public name:
+
+  ```bash
+  FRIDA_MCP_HTTP_TOKEN=<token> frida-mobile-mcp --transport http --port 3000 --allowed-hosts mcp.example.com
+  ```
 - The server has the same powers as any Frida session on the connected device. Treat the token like a credential.
+
+## Non-rooted Android
+
+When no compatible frida-server is reachable on a USB-connected Android device, Frida falls back to injecting a frida-gadget into the app over adb and JDWP. frida-node does this itself; the usual tools (`attach_process`, `spawn_process`, `hook_method`, ...) need no extra option. Spawning worked before; attaching to a running app needs Frida >= 17.27 ([release notes](https://frida.re/news/2026/11/17/frida-17-27-0-released/)).
+
+Requirements:
+
+- The app is debuggable (`android:debuggable="true"`, for example a debug build). `get_app_info` reports `debuggable`.
+- USB debugging is authorized (`adb devices` shows `device`).
+- The frida-gadget for the app's ABI is on the host. Frida does not download it, and neither does this server.
+
+For an arm64 device:
+
+```bash
+mkdir -p ~/.cache/frida
+curl -L -o ~/.cache/frida/gadget-android-arm64.so.xz \
+  https://github.com/frida/frida/releases/download/17.32.3/frida-gadget-17.32.3-android-arm64.so.xz
+xz -d ~/.cache/frida/gadget-android-arm64.so.xz
+```
+
+Use the version that `frida-mobile-mcp doctor` prints for frida-node. Frida always looks for the file name `gadget-android-arm64.so`, so for an `arm`, `x86` or `x86_64` app download that asset and save it under the same name. With `XDG_CACHE_HOME` set the directory is `$XDG_CACHE_HOME/frida`; on Windows the `GADGET_MISSING` error names the path.
+
+`frida-mobile-mcp doctor`, `get_device_info` and `get_status` show the mode: `access` is `full` with frida-server and `jailed` without. `jailed` also appears on a rooted device whose frida-server is stopped or incompatible.
+
+Limits without frida-server:
+
+- No system processes or non-debuggable apps (`APP_NOT_DEBUGGABLE`).
+- `kill_process`, spawn gating and `inject_library` fail with `FRIDA_SERVER_NOT_RUNNING`. Stop an app with `adb shell am force-stop <package>`.
+- Spawning runs `am set-debug-app -w --persistent <package>` and Frida does not undo it. If the app waits for a debugger on later launches, run `adb shell am clear-debug-app`.
+- Spawning a non-debuggable app may end in `FRIDA_TIMEOUT` instead of a clear error, so check `debuggable` first.
 
 ## Remote frida-server
 
@@ -333,6 +373,28 @@ A frida-server reachable over the network is open to anyone who can connect to i
 FRIDA_MCP_REMOTE=192.168.1.5:27042 FRIDA_MCP_REMOTE_TOKEN=<t> npx -y frida-mobile-mcp
 ```
 
+### Frida Portal
+
+The same settings reach the control endpoint of a [Frida Portal](https://frida.re/docs/gadget/#connect), which apps with an embedded Gadget connect out to. Create the Gadget config with the Portal's cluster address, token and TLS certificate:
+
+```bash
+frida-mobile-mcp gadget --platform ios --interaction connect --address portal.example.com \
+  --token-file cluster-token.txt --certificate-file portal.pem --code-signing required
+```
+
+The cluster port defaults to `27052`. The generated config holds the token in plain text (written with mode 0600), so share neither it nor the repackaged app. `--code-signing required` is for jailed iOS devices without a debugger; it disables Frida's Interceptor, so leave it out where Interceptor is needed and allowed.
+
+Then connect this server to the control endpoint:
+
+```bash
+FRIDA_MCP_REMOTE=portal.example.com:27042 FRIDA_MCP_REMOTE_TOKEN=<control-token> \
+  FRIDA_MCP_REMOTE_PLATFORM=ios npx -y frida-mobile-mcp
+```
+
+A Portal does not report system parameters, so `FRIDA_MCP_REMOTE_PLATFORM` tells the server which bridge to load. It applies only to remote devices that do not report a platform themselves. A Portal cannot spawn apps either: launch the app on the device first, then attach.
+
+### USB port forwarding
+
 For a USB-tethered device you can forward the port instead of exposing it on Wi-Fi:
 
 ```bash
@@ -342,7 +404,7 @@ FRIDA_MCP_REMOTE=127.0.0.1:27042 npx -y frida-mobile-mcp
 
 ## Version matching
 
-This package bundles frida-node 17.26.x, which speaks to frida-server 17.x. Keep the major version identical and ideally the minor version too.
+This package bundles frida-node 17.32.x, which speaks to frida-server 17.x. Keep the major version identical and ideally the minor version too. Avoid frida-server 17.32.0: `Java.use()` is broken there (fixed in 17.32.1).
 
 Symptoms of a mismatch:
 
@@ -352,13 +414,13 @@ Symptoms of a mismatch:
 
 Fix:
 
-1. Run `frida-mobile-mcp doctor`. It prints the frida-node version and the frida-server version seen on each USB device, and flags mismatches.
-2. Download the matching `frida-server` for your device architecture from <https://github.com/frida/frida/releases> (for example `frida-server-17.26.2-android-arm64.xz`).
+1. Run `frida-mobile-mcp doctor`. It prints the frida-node version and explains connection errors that point to a mismatch. Neither it nor `frida_server_status` reads the version of the installed frida-server; run `/data/local/tmp/frida-server --version` on the device to check it.
+2. Download the matching `frida-server` for your device architecture from <https://github.com/frida/frida/releases> (for example `frida-server-17.32.3-android-arm64.xz`).
 3. Install and start it as root:
 
 ```bash
-xz -d frida-server-17.26.2-android-arm64.xz
-adb push frida-server-17.26.2-android-arm64 /data/local/tmp/frida-server
+xz -d frida-server-17.32.3-android-arm64.xz
+adb push frida-server-17.32.3-android-arm64 /data/local/tmp/frida-server
 adb shell "chmod 755 /data/local/tmp/frida-server"
 adb shell "su -c '/data/local/tmp/frida-server &'"
 ```
@@ -394,15 +456,18 @@ FRIDA_MCP_SCHEMA_PROFILE=compact             # short descriptions; core + compac
 | `FRIDA_MCP_EVIDENCE` | `1` | `0` stops persisting tool results to the evidence store; same as config `evidence.enabled` |
 | `FRIDA_MCP_EVIDENCE_PATH` | `~/.config/frida-mobile-mcp/evidence` | Evidence store directory (`YYYY-MM-DD/<evidence_id>.json` plus `index.jsonl`, mode 0600); same as config `evidence.path` |
 | `FRIDA_MCP_EVIDENCE_MAX_MB` | `200` | Size cap of the evidence store in MB, oldest records pruned first; same as config `evidence.maxMb` |
-| `FRITAP_VERSION` | friTap release tag to download when no local agent is found (default v2.5.2) |
-| `FRITAP_AGENT_SHA256` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag. v2.5.2 is pinned built in; unpinned tags download with a warning. Not applied to `FRITAP_AGENT_PATH` or pip-installed agents |
+| `FRITAP_VERSION` | friTap release tag to download when no local agent is found (default v2.6.5; v2.7.2 also works but bundles frida-java-bridge 7.1.0, which can crash the app after detaching) |
+| `FRITAP_AGENT_SHA256` | Bare sha256 of the downloaded friTap agent for the selected `FRITAP_VERSION` tag. v2.5.2, v2.6.5 and v2.7.2 are pinned built in; unpinned tags download with a warning. Not applied to `FRITAP_AGENT_PATH` or pip-installed agents |
 | `FRITAP_AGENT_PATH` | Path to a friTap fritap_agent.js bundle for capture_tls (otherwise the installed friTap Python package or a pinned download is used) |
 | `FRIDA_MCP_COMPILER_PROJECT_DIR` | Cache directory for the frida.Compiler project used to compile ES module scripts |
 | `FRIDA_MCP_BRIDGES_DIR` | Directory with prebuilt Java/ObjC bridge bundles (defaults to dist/bridges inside the package) |
-| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server to add as a remote device at startup; port defaults to `27042`; same as `--remote` |
-| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token the remote frida-server was started with (`--token`); same as `--remote-token` |
+| `FRIDA_MCP_REMOTE` | unset | `host[:port]` of a frida-server or Frida Portal control endpoint to add as a remote device at startup; port defaults to `27042`; same as `--remote` |
+| `FRIDA_MCP_REMOTE_TOKEN` | unset | Auth token the remote frida-server was started with (`--token`), or the Portal's control token; same as `--remote-token` |
 | `FRIDA_MCP_REMOTE_CERT` | unset | Path to the PEM certificate of a TLS remote frida-server (`--certificate`); same as `--remote-cert` |
-| `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token`; required when `--host` is not loopback |
+| `FRIDA_MCP_REMOTE_PLATFORM` | unset | Platform of a remote device that cannot report system parameters, such as a Frida Portal: `android`, `ios`, `linux`, `macos` or `windows` |
+| `FRIDA_MCP_HTTP_TOKEN` | unset | Bearer token for the HTTP transport; same as `--http-token`; required when `--host` is not loopback or allowed hosts are set |
+| `FRIDA_MCP_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` names (`hostname[:port]`) the HTTP transport accepts, e.g. behind a reverse proxy; needs a token; same as `--allowed-hosts` |
+| `FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES` | `60` | Minutes without activity after which the HTTP transport closes an MCP session; `0` disables; same as `--http-session-timeout` |
 | `FRIDA_MCP_SCHEMA_PROFILE` | `full` | `compact` shortens tool schemas and descriptions for clients with small context windows |
 | `FRIDA_MCP_TOOL_PROFILE` | `full` | `core` registers only the core tool set (smaller `tools/list`, e.g. next to REA); also `--tool-profile` |
 | `FRIDA_MCP_TOOLS_EXCLUDE` | (none) | Comma-separated tool-name globs never registered, e.g. `adb_*,frida_server_*`; also `--exclude-tools` |

@@ -26,7 +26,8 @@
  * and expect a reply with the same type name. Hooks are installed automatically at the
  * end of the bundle; nothing has to be called via rpc after load. `rpc.exports` offers
  * `agentAbiVersion()` (2 for friTap 2.5.x, 3 since 2.6.3) and `gracefulDetach()`.
- * The handshake is unchanged between v2.5.2 and v2.6.5.
+ * The handshake is unchanged between v2.5.2 and v2.7.2. Since v2.7.x the agent also sends
+ * `agent_ready` once its deferred hook installs have finished (see agent-ready.ts).
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,14 +35,21 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import type frida from 'frida';
 import { FRIDA_COMPILE_BUNDLE_MARKER } from '../agent/script-factory.js';
-import { patchJavaBridgeInCompiledBundle, type JavaBridgePatchStatus } from '../agent/java-bridge-patch.js';
+import { patchJavaBridgeInCompiledBundle, type JavaBridgeBundlePatchResult, type JavaBridgePatchStatus } from '../agent/java-bridge-patch.js';
 import { sha256Hex } from '../helpers/sanitize.js';
 import { FridaMcpError, FritapAgentUnavailableError } from '../helpers/errors.js';
 import { log } from '../helpers/logger.js';
 import { PINNED_AGENT_SHA256 } from './constants.js';
 import { decidePipFritapUsage } from './compat.js';
+import { loadDefaultPatterns } from './default-patterns.js';
 import { toProtocolSelect } from './protocols.js';
 
+/**
+ * Tag downloaded when no local agent is found. v2.7.2 is pinned and works via FRITAP_VERSION, but is
+ * deliberately not the default: it bundles frida-java-bridge 7.1.0, whose crash after detaching with
+ * hooked native methods (frida-packages/frida-java-bridge#426) is unfixed upstream and, unlike #422,
+ * not covered by java-bridge-patch.ts. Move the default once friTap ships a fixed bridge.
+ */
 export const DEFAULT_FRITAP_VERSION = 'v2.6.5';
 export const FRITAP_AGENT_FILENAME = 'fritap_agent.js';
 /** ABI of the default (pinned) agent; every ABI in SUPPORTED_FRITAP_AGENT_ABI_VERSIONS is accepted. */
@@ -63,6 +71,13 @@ export interface LocatedFritapAgent {
    * is the patched bundle; the file at `path` is never modified. Absent on raw (unpatched) results.
    */
   javaBridgePatch?: JavaBridgePatchStatus;
+  /**
+   * Outcome of the class-init probe patch for bridge 7.1.0 (java-bridge-patch.ts); absent when the
+   * embedded bridge has no such probe (friTap v2.6.5 and older), which needs no patch.
+   */
+  javaBridgeClassInitPatch?: JavaBridgePatchStatus;
+  /** friTap's shipped patterns/default_*.json, merged; only for an agent from the pip package. */
+  defaultPatterns?: Record<string, unknown>;
   /** friTap's agent always embeds frida-java-bridge; pass to createAgentScript as `usesJavaBridge`. Set once patched. */
   usesJavaBridge?: boolean;
   /** Non-fatal problems to surface to the caller (e.g. the workaround could not be applied). */
@@ -118,10 +133,17 @@ export function withJavaBridgePatch(agent: LocatedFritapAgent): LocatedFritapAge
   const patch = patchOnce(agent);
   const warnings = [...(agent.warnings ?? [])];
   if (patch.status === 'pattern-not-found') warnings.push(FRITAP_JAVA_BRIDGE_PATCH_WARNING);
-  return { ...agent, source: patch.source, javaBridgePatch: patch.status, usesJavaBridge: true, warnings };
+  return {
+    ...agent,
+    source: patch.source,
+    javaBridgePatch: patch.status,
+    ...(patch.classInitProbe ? { javaBridgeClassInitPatch: patch.classInitProbe } : {}),
+    usesJavaBridge: true,
+    warnings,
+  };
 }
 
-interface MemoisedPatch { source: string; status: JavaBridgePatchStatus }
+type MemoisedPatch = Pick<JavaBridgeBundlePatchResult, 'source' | 'status' | 'classInitProbe'>;
 
 const MAX_MEMOISED_PATCHES = 4;
 const memoisedPatches = new Map<string, MemoisedPatch>();
@@ -134,7 +156,7 @@ function patchOnce(agent: LocatedFritapAgent): MemoisedPatch {
   const result = patchJavaBridgeInCompiledBundle(agent.source);
   if (!result.patched) log('warn', `${FRITAP_JAVA_BRIDGE_PATCH_WARNING} (${agent.path})`);
   if (memoisedPatches.size >= MAX_MEMOISED_PATCHES) memoisedPatches.delete(memoisedPatches.keys().next().value as string);
-  const patch = { source: result.source, status: result.status };
+  const patch: MemoisedPatch = { source: result.source, status: result.status, classInitProbe: result.classInitProbe };
   memoisedPatches.set(key, patch);
   return patch;
 }
@@ -193,7 +215,14 @@ async function loadFromPythonPackage(searched: string[]): Promise<LocatedFritapA
     searched.push(`${bundlePath} (skipped: friTap ${detectedVersion} is too old)`);
     return null;
   }
-  return readBundle(bundlePath, detectedVersion ?? 'unknown', 'python', searched);
+  const bundle = readBundle(bundlePath, detectedVersion ?? 'unknown', 'python', searched);
+  return bundle ? withDefaultPatterns(bundle, packageDir) : null;
+}
+
+/** Attach the pip package's default patterns, as friTap's own host always sends them to the agent. */
+function withDefaultPatterns(bundle: LocatedFritapAgent, packageDir: string): LocatedFritapAgent {
+  const { patterns, warnings } = loadDefaultPatterns(path.join(packageDir, 'patterns'));
+  return { ...bundle, ...(patterns ? { defaultPatterns: patterns } : {}), warnings: [...(bundle.warnings ?? []), ...warnings] };
 }
 
 function readBundle(file: string, version: string, origin: FritapAgentOrigin, searched: string[]): LocatedFritapAgent | null {

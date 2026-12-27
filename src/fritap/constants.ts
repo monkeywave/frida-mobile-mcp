@@ -56,4 +56,5 @@ export const WRITE_LABEL_HINTS: readonly string[] = ['write', 'send', 'encrypt']
 export const PINNED_AGENT_SHA256: Readonly<Record<string, string>> = {
   'v2.5.2': 'f3c04f5521fa650bf3da7beed3725498968b900d8f1b9cdcb3c7fcffe69f0bb3',
   'v2.6.5': 'aaacf799749625fa75d2704f2022d57a1e7988615eb61ba1728c7a6dea0997a9',
+  'v2.7.2': '87fced3c6a77215909e2ab55acabc5fba3d2650244a0fb74174c3879c63a595d',
 };

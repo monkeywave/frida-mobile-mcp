@@ -29,7 +29,7 @@ A server that lets AI agents dynamically instrument and explore mobile apps on A
 - **Observation**: watch_loads (late-loaded libs/classes + anti-Frida probes), trigger_and_wait (do a UI action, then wait for the hooks it fires)
 - **Secret recovery**: find_secrets_in_memory (RC4/AES/ChaCha/key structures in the heap), generate_memory_pattern (turn a found secret into a reusable friTap pattern), monitor_crypto (wide-net crypto-sink hooking)
 - **Reachability**: trace_coverage (covered-vs-cold map), drive_coverage (autonomously tap the UI toward uncovered code)
-- **Security / TLS**: bypass_ssl_pinning, capture_tls
+- **Security / TLS**: bypass_ssl_pinning, capture_tls, find_tls_process (which process of the app does the TLS)
 - **Memory**: read_memory, write_memory, scan_memory
 - **Native analysis** (topic \`native\`): enumerate_modules, enumerate_exports, enumerate_imports, enumerate_symbols, resolve_address, analyze_native_function, dump_module_memory, list_threads
 - **Device / frida-server** (Android, via adb): frida_server_status, frida_server_install, frida_server_start, frida_server_stop — provision and control the device-side frida-server (custom port/name for stealth)
@@ -234,6 +234,15 @@ See docs/interop.md for the full static -> dynamic -> static walkthrough.`,
 - \`duration_seconds\` — 0 keeps running until \`stop_instrumentation\` (max 600)
 - \`allow_download\` (default true) — fetch the pinned friTap agent from GitHub when not installed
 
+## Nothing captured? Find the process first (Android)
+Apps often do their networking in another process (\`com.example.app:remote\`), so a capture of the main process stays empty.
+\`find_tls_process({ target: "com.example.app", duration_seconds: 10 })\` samples the app's processes over adb (root, read-only, attaches to nothing) while you use the app. Then:
+\`capture_tls({ target: "<pid>", spawn: false })\`
+- \`confidence\`: \`high\` = holds a port-443 TCP/QUIC connection and maps a TLS library (\`confirmed\`); \`medium\` = connection only; \`low\` = indirect hints such as a loaded library, which does not prove traffic; \`none\` = nothing seen.
+- \`tls_lib_preloaded:*\` libraries are mapped into every app by zygote and say nothing about this app.
+- \`attributable: false\` (Play services, Chrome, netd, ...) serves many apps; do not report its traffic as the app's.
+- Attaching late gives no keys for connections that are already open: make the app reconnect.
+
 ## Agent discovery
 1. \`FRITAP_AGENT_PATH\` → 2. \`pip install friTap\` (fritap_agent.js in the package) → 3. cached download (\`FRITAP_VERSION\` overrides the tag).
 Missing agent → \`FRITAP_AGENT_UNAVAILABLE\` with remediation.`,
@@ -325,7 +334,7 @@ These tools provide fine-grained control when the high-level tools don't fit you
 ## Device Management
 - \`list_devices\` — Enumerate all Frida-visible devices (frida-ls-devices equivalent)
 - \`select_device\` — Explicitly select the active device by ID, type, or remote host
-- \`get_device_info\` — Get detailed system parameters (OS, arch, version)
+- \`get_device_info\` — Get detailed system parameters (OS, arch, version, access mode full/jailed)
 
 ## Process Management
 - \`list_processes\` — List running processes (frida-ps equivalent)
@@ -360,13 +369,24 @@ These tools provide fine-grained control when the high-level tools don't fit you
 
 ## Low-level Hooking
 - \`hook_function\` — Install a hook with custom onEnter/onLeave JavaScript handlers (custom bodies need allowCustomScripts)
-- \`unhook_function\` — Remove a specific hook by ID
+- \`unhook_function\` — Remove a specific hook by ID (newest-first for Java hooks; \`cascade: true\` unloads newer Java-bridge scripts first)
 
 ## Device / frida-server (Android, via adb)
 - \`frida_server_status\` — Running PIDs + device ABI + the matching frida-server .xz asset URL to download
 - \`frida_server_install\` — Push a local (decompressed) frida-server binary and chmod it (adb push + chmod 755)
 - \`frida_server_start\` — Start it daemonized with a custom listen address/port and binary name (non-default port evades :27042 scans); respects allowedDevices
 - \`frida_server_stop\` — Signal the matching process to stop (pkill, optionally via su)
+
+## Non-rooted Android (no frida-server)
+\`get_device_info\` reports \`access: "jailed"\` when no compatible frida-server is reachable. Frida then injects a
+frida-gadget over adb/JDWP, so attach and spawn still work, but only for **debuggable** apps.
+- Put the gadget on this host as \`~/.cache/frida/gadget-android-arm64.so\` (\`$XDG_CACHE_HOME/frida/\` if set). Nothing is
+  downloaded automatically: \`frida_server_status\` returns \`gadgetAssetUrl\` for the device ABI, and \`GADGET_MISSING\` names the
+  exact path. The file name stays the same for every ABI, the content must match the app's ABI.
+- Prefer attaching to a running app. Spawning runs \`am set-debug-app -w --persistent\`, which stays set: if the app later
+  waits for a debugger, run \`adb shell am clear-debug-app\`.
+- Not available: system processes, \`kill_process\`, spawn gating, \`inject_library\` (\`FRIDA_SERVER_NOT_RUNNING\`).
+- \`APP_NOT_DEBUGGABLE\`: use a debug build, or a rooted device/emulator with frida-server.
 
 ## Raw adb (Android)
 - \`adb_shell\` — Run an arbitrary device shell command (DISABLED unless allowAdbShell is set; arbitrary execution)
@@ -420,6 +440,10 @@ gadget \`config.json\` and prints the APK/IPA repackaging steps:
   listening port at all** (nothing to fingerprint), agent runs from \`.init_array\`.
 - \`gadget --interaction listen --port 1337 --on-load wait\` — the app blocks at launch until a
   client attaches; then set \`FRIDA_MCP_REMOTE=127.0.0.1:1337\`.
+- \`gadget --interaction connect --address <host> --token-file <f> --certificate-file <f>\` — the
+  app connects out to a Frida Portal, which cannot spawn apps; set \`FRIDA_MCP_REMOTE_PLATFORM\`.
+- iOS: \`--code-signing required\` runs on jailed devices without a debugger but disables
+  \`Interceptor\`, so native hooks do not work.
 This is the honest fix for the \`.init_array\`/\`JNI_OnLoad\` limitation above.
 
 ## Layer 4 — hide the tracer at the OS level (device-side, out of band)
@@ -484,7 +508,7 @@ code), so user input can't become code:
 - \`__FRIDA_MCP__.options\` — the object you passed; read every parameter from here
 
 ## Preamble helpers (classic JS, always present)
-- \`findExport(lib, name)\` — Frida 17 export lookup. \`lib\` null/'' → \`Module.findGlobalExportByName(name)\`; else \`Process.findModuleByName(lib).findExportByName(name)\`. Returns a NativePointer or null.
+- \`findExport(lib, name)\` — Frida 17 export lookup. \`lib\` null/'' → \`Module.findGlobalExportByName(name)\`; else \`Process.findModuleByName(lib).findExportByName(name)\`. Returns a NativePointer or null. Since Frida 17.30 the lookup is module-local on Android/Linux: name the library that defines the symbol, not one that merely links to it.
 - \`hookNative(lib, name, callbacks, options?)\` — resolve + \`Interceptor.attach\` with bookkeeping; the optional 4th arg carries Frida 17.10 options ({ scenario, relocation, scratchRegister, redirectSpaceHint }).
 - \`javaPerform(fn)\` — Promise-returning \`Java.perform\` (use in rpc.exports; frida awaits the promise). Rejects cleanly if the Java bridge is absent.
 - \`objcClassNames()\` — flattened \`ObjC.enumerateLoadedClassesSync()\`.

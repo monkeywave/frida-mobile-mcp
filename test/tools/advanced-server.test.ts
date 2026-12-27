@@ -71,9 +71,9 @@ describe('server pure helpers', () => {
 
   it('builds the GitHub asset URL for a version + arch', () => {
     expect(fridaServerAssetUrl('17.2.1', 'arm64')).toBe(
-      'https://github.com/frida/frida/releases/download/v17.2.1/frida-server-17.2.1-android-arm64.xz',
+      'https://github.com/frida/frida/releases/download/17.2.1/frida-server-17.2.1-android-arm64.xz',
     );
-    expect(fridaServerAssetUrl('v17.2.1', 'arm64')).toContain('/v17.2.1/');
+    expect(fridaServerAssetUrl('v17.2.1', 'arm64')).toBe(fridaServerAssetUrl('17.2.1', 'arm64'));
   });
 
   it('builds a daemonized start command with a custom port, via su', () => {
@@ -125,6 +125,8 @@ describe('fridaServerStatus', () => {
     expect(status.pids).toEqual([4321]);
     expect(status.deviceAbi).toBe('arm64-v8a');
     expect(status.fridaArch).toBe('arm64');
+    expect(status.suggestedAssetUrl).toMatch(/frida-server-17\.[\d.]+-android-arm64\.xz$/);
+    expect(status.gadgetAssetUrl).toMatch(/frida-gadget-17\.[\d.]+-android-arm64\.so\.xz$/);
     // The pgrep must use the self-excluding pattern, not the bare name.
     expect(calls.some((c) => c.includes('pgrep -f [f]rida-server'))).toBe(true);
   });

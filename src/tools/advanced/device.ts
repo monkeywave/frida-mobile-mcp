@@ -6,6 +6,14 @@ import { getState } from '../../state.js';
 import { buildResult, formatToolResponse } from '../../helpers/result-builder.js';
 import { FridaMcpError, wrapFridaError } from '../../helpers/errors.js';
 import { responseFormatSchema } from '../../constants.js';
+import { JAILED_ANDROID_LIMITATION, isJailedAndroid } from '../../helpers/jailed-android.js';
+import type { DeviceInfo } from '../../types.js';
+
+/** `limitations` entries for a device that is only reachable without frida-server. */
+function accessLimitations(info: DeviceInfo): string[] | undefined {
+  const os = info.os ? (JSON.parse(info.os) as { id?: string }) : undefined;
+  return isJailedAndroid({ access: info.access, os }) ? [JAILED_ANDROID_LIMITATION] : undefined;
+}
 
 export function registerAdvancedDeviceTools(server: McpServer, deviceManager: DeviceManager): void {
   server.registerTool(
@@ -71,7 +79,7 @@ export function registerAdvancedDeviceTools(server: McpServer, deviceManager: De
         }, [
           { tool: 'explore_app', reason: 'Start exploring an app on this device' },
           { tool: 'list_processes', reason: 'List running processes' },
-        ]), response_format);
+        ], { limitations: accessLimitations(info) }), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(maskTokenInError(err, token)).toErrorResponse(), response_format);
       }
@@ -82,7 +90,7 @@ export function registerAdvancedDeviceTools(server: McpServer, deviceManager: De
     'get_device_info',
     {
       title: 'Get Device Info',
-      description: 'Get detailed information about a device including OS version, architecture, and system parameters.',
+      description: 'Get detailed information about a device including OS version, architecture, and access mode (full, or jailed when no frida-server is reachable).',
       inputSchema: z.object({
         device_id: z.string().optional().describe('Device ID. Uses selected device if not specified.'),
         response_format: responseFormatSchema,
@@ -98,14 +106,14 @@ export function registerAdvancedDeviceTools(server: McpServer, deviceManager: De
     async ({ device_id, response_format }) => {
       try {
         const state = getState();
-        const id = device_id || state.selectedDevice?.id;
+        const id = device_id || state.selectedDeviceId;
         if (!id) {
           return formatToolResponse(buildResult({ error: 'No device selected. Use select_device or provide device_id.' }, [
             { tool: 'list_devices', reason: 'List available devices' },
           ]), response_format);
         }
         const info = await deviceManager.getDeviceInfo(id);
-        return formatToolResponse(buildResult({ device: info }, []), response_format);
+        return formatToolResponse(buildResult({ device: info }, [], { limitations: accessLimitations(info) }), response_format);
       } catch (err) {
         return formatToolResponse(wrapFridaError(err).toErrorResponse(), response_format);
       }

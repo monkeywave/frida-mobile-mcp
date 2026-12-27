@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { toolOutputSchema } from '../helpers/output-schema.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { getState, newerJavaBridgeScripts, unloadScriptsNewestFirst } from '../state.js';
-import type { ScriptEntry, SessionEntry } from '../types.js';
+import type { RecoveryAction, ScriptEntry, SessionEntry } from '../types.js';
 import { buildResult, formatToolResponse } from '../helpers/result-builder.js';
 import { FridaMcpError, wrapFridaError } from '../helpers/errors.js';
 import { responseFormatSchema } from '../constants.js';
@@ -10,6 +10,7 @@ import { log } from '../helpers/logger.js';
 import {
   getActiveFritapCaptures,
   stopFritapCapture,
+  suggestTlsProcessSearch,
   takeFinalFritapStats,
   unloadScriptForTeardown,
   type FinalFritapCapture,
@@ -29,6 +30,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
       inputSchema: z.object({
         session_id: z.string().optional().describe('Specific session to clean up'),
         target: z.string().optional().describe('Clean up by app target name/bundle ID'),
+        device: z.string().optional().describe('Device ID the target runs on. Only used with target; needed when the target has sessions on several devices and none is on the selected device'),
         all: z.boolean().optional().default(false).describe('Clean up ALL sessions (default: false)'),
         response_format: responseFormatSchema,
       }),
@@ -40,12 +42,20 @@ function registerStopInstrumentationTool(server: McpServer): void {
         openWorldHint: true,
       },
     },
-    async ({ session_id, target, all, response_format }) => {
+    async ({ session_id, target, device, all, response_format }) => {
       try {
         const state = getState();
         const cleaned: string[] = [];
         const fritapCaptures: FinalFritapCapture[] = [];
 
+        if (all && device) {
+          throw new FridaMcpError(
+            'INVALID_ARGUMENT',
+            'device only narrows target; all=true cleans up every session on every device. Pass one or the other.',
+            [{ tool: 'get_status', reason: 'List sessions to clean up' }],
+            { device }
+          );
+        }
         if (all) {
           // Clean everything
           for (const [sid, entry] of state.sessions) {
@@ -67,14 +77,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
           fritapCaptures.push(...await cleanupSession(state, session_id, entry));
           cleaned.push(session_id);
         } else if (target) {
-          const entry = state.findSessionByTarget(target);
-          if (!entry) {
-            throw new FridaMcpError(
-              'SESSION_NOT_FOUND',
-              `No session found for target "${target}".`,
-              [{ tool: 'get_status', reason: 'List active sessions' }]
-            );
-          }
+          const entry = requireSessionForTarget(state, target, device);
           fritapCaptures.push(...await cleanupSession(state, entry.id, entry));
           cleaned.push(entry.id);
         } else {
@@ -96,6 +99,7 @@ function registerStopInstrumentationTool(server: McpServer): void {
             [
               { tool: 'get_status', reason: 'Verify cleanup' },
               { tool: 'explore_app', reason: 'Start fresh with a new app' },
+              ...suggestTlsProcessSearch(fritapCaptures),
             ]
           ),
           response_format
@@ -143,20 +147,10 @@ function registerUnloadScriptTool(server: McpServer): void {
         const sessionEntry = requireSession(state, session_id);
         const scriptEntry = requireScript(sessionEntry, script_id);
 
-        const newer = newerJavaBridgeScripts(sessionEntry, script_id);
-        if (newer.length > 0 && !cascade) throw unloadOrderUnsafeError(sessionEntry.id, scriptEntry, newer);
-
-        // Newest-first: the newer Java-bridge scripts go before the requested one.
-        const cascaded: CascadedScript[] = [];
-        for (const newerEntry of newer) {
-          cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
-        }
-        const removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
-        state.touchSession(session_id);
-        const fritapCaptures = takeFinalFritapStats(session_id, [script_id, ...cascaded.map((c) => c.script_id)]);
-
-        log('info', `Script ${script_id} (${scriptEntry.name ?? 'unnamed'}) unloaded from session ${session_id}` +
-          (cascaded.length > 0 ? ` after ${cascaded.length} newer Java-bridge script(s)` : ''));
+        const { removed, cascaded, fritapCaptures } = await unloadScriptInOrder(sessionEntry, scriptEntry, {
+          cascade,
+          cascadeRetry: { tool: 'unload_script', args: { session_id, script_id, cascade: true } },
+        });
 
         return formatToolResponse(
           buildResult(
@@ -172,10 +166,9 @@ function registerUnloadScriptTool(server: McpServer): void {
             [
               { tool: 'get_status', reason: 'Verify the remaining scripts on the session' },
               { tool: 'get_messages', args: { session_id }, reason: 'Read messages buffered by the other scripts' },
+              ...suggestTlsProcessSearch(fritapCaptures),
             ],
-            cascaded.length > 0
-              ? { limitations: [`cascade=true also unloaded ${cascaded.length} newer Java-bridge script(s) (see cascaded_scripts) so the Java bridge teardown stays newest-first; re-create them if still needed.`] }
-              : {}
+            cascadeLimitations(cascaded)
           ),
           response_format
         );
@@ -189,6 +182,43 @@ function registerUnloadScriptTool(server: McpServer): void {
   );
 }
 
+/**
+ * The session to stop for `target`: on `device` when given; otherwise the only device that has one,
+ * or the selected device when several do. Never guesses between devices.
+ */
+function requireSessionForTarget(state: ReturnType<typeof getState>, target: string, device?: string): SessionEntry {
+  const matches = Array.from(state.sessions.values())
+    .filter((entry) => entry.target === target || entry.pid.toString() === target);
+  const onDevice = (deviceId: string | undefined) => matches.find((entry) => entry.deviceId === deviceId);
+  const candidates = matches.map((entry) => ({ session_id: entry.id, device_id: entry.deviceId, target: entry.target, pid: entry.pid }));
+
+  if (matches.length === 0 || (device && !onDevice(device))) {
+    throw new FridaMcpError(
+      'SESSION_NOT_FOUND',
+      `No session found for target "${target}"${device ? ` on device "${device}"` : ''}.`,
+      [{ tool: 'get_status', reason: 'List active sessions' }],
+      { target, ...(device ? { device } : {}), ...(candidates.length > 0 ? { candidates } : {}) }
+    );
+  }
+  if (device) return onDevice(device)!;
+
+  const deviceIds = new Set(matches.map((entry) => entry.deviceId));
+  if (deviceIds.size === 1) return matches[0];
+  const onSelected = onDevice(state.selectedDevice?.id);
+  if (onSelected) return onSelected;
+
+  throw new FridaMcpError(
+    'AMBIGUOUS_TARGET',
+    `Target "${target}" has sessions on ${deviceIds.size} devices (${Array.from(deviceIds).join(', ')}) and none of them is the selected device. ` +
+      'Pass device or session_id. Nothing was cleaned up.',
+    candidates.map(({ session_id, device_id }) => (
+      { tool: 'stop_instrumentation', args: { session_id }, reason: `Stop the session on device ${device_id}` }
+    )),
+    { target, candidates },
+    { category: 'request', retryable: false }
+  );
+}
+
 /** stop_instrumentation for a session that is already gone but left final friTap totals behind. */
 function endedSessionResult(sessionId: string, fritapCaptures: FinalFritapCapture[]) {
   return buildResult(
@@ -197,7 +227,7 @@ function endedSessionResult(sessionId: string, fritapCaptures: FinalFritapCaptur
       message: `Session ${sessionId} had already ended (e.g. the app exited); returning the final totals of its friTap capture(s).`,
       fritap_captures: fritapCaptures,
     },
-    [{ tool: 'get_status', reason: 'List active sessions' }]
+    [{ tool: 'get_status', reason: 'List active sessions' }, ...suggestTlsProcessSearch(fritapCaptures)]
   );
 }
 
@@ -213,20 +243,92 @@ function endedCaptureResult(sessionId: string, scriptId: string, fritapCaptures:
       message: `friTap capture ${scriptId} had already ended (duration_seconds expiry or app exit); returning its final totals.`,
       fritap_captures: fritapCaptures,
     },
-    [{ tool: 'get_status', reason: 'Verify the remaining sessions and scripts' }]
+    [{ tool: 'get_status', reason: 'Verify the remaining sessions and scripts' }, ...suggestTlsProcessSearch(fritapCaptures)]
   );
 }
 
-interface RemovedScriptState {
+export interface RemovedScriptState {
   removed_hooks: number;
   removed_traces: number;
   removed_coverage: number;
   removed_oracles: number;
 }
 
-interface CascadedScript extends RemovedScriptState {
+export interface CascadedScript extends RemovedScriptState {
   script_id: string;
   name: string | null;
+}
+
+export interface OrderedUnloadOptions {
+  /** Unload the newer Java-bridge scripts first instead of failing with UNLOAD_ORDER_UNSAFE. */
+  cascade: boolean;
+  /** The caller's own tool call with cascade=true, suggested when the unload is refused. */
+  cascadeRetry: Pick<RecoveryAction, 'tool' | 'args'>;
+}
+
+export interface OrderedUnloadResult {
+  removed: RemovedScriptState;
+  /** Newer Java-bridge scripts that were unloaded first, newest first. */
+  cascaded: CascadedScript[];
+  /** Final friTap totals of the captures that ended with these scripts. */
+  fritapCaptures: FinalFritapCapture[];
+}
+
+/**
+ * Unload one script while keeping the Java-bridge teardown newest-first: refuses with
+ * UNLOAD_ORDER_UNSAFE while newer Java-bridge scripts are loaded, or unloads those first with
+ * `cascade`. A failed unload is thrown and leaves that script (and its hooks) in the server state;
+ * during a cascade the error also lists the scripts that were already unloaded.
+ */
+export async function unloadScriptInOrder(
+  sessionEntry: SessionEntry,
+  scriptEntry: ScriptEntry,
+  { cascade, cascadeRetry }: OrderedUnloadOptions,
+): Promise<OrderedUnloadResult> {
+  const state = getState();
+  const newer = newerJavaBridgeScripts(sessionEntry, scriptEntry.id);
+  if (newer.length > 0 && !cascade) throw unloadOrderUnsafeError(sessionEntry.id, scriptEntry, newer, cascadeRetry);
+
+  // Newest-first: the newer Java-bridge scripts go before the requested one.
+  const cascaded: CascadedScript[] = [];
+  let current = scriptEntry;
+  let removed: RemovedScriptState;
+  try {
+    for (const newerEntry of newer) {
+      current = newerEntry;
+      cascaded.push({ script_id: newerEntry.id, name: newerEntry.name ?? null, ...await unloadAndForgetScript(state, sessionEntry, newerEntry) });
+    }
+    current = scriptEntry;
+    removed = await unloadAndForgetScript(state, sessionEntry, scriptEntry);
+  } catch (err) {
+    if (newer.length === 0) throw err;
+    throw partialCascadeError(err, sessionEntry.id, scriptEntry.id, current.id, cascaded);
+  }
+  state.touchSession(sessionEntry.id);
+
+  log('info', `Script ${scriptEntry.id} (${scriptEntry.name ?? 'unnamed'}) unloaded from session ${sessionEntry.id}` +
+    (cascaded.length > 0 ? ` after ${cascaded.length} newer Java-bridge script(s)` : ''));
+  const fritapCaptures = takeFinalFritapStats(sessionEntry.id, [scriptEntry.id, ...cascaded.map((c) => c.script_id)]);
+  return { removed, cascaded, fritapCaptures };
+}
+
+/** The failure of one unload in a cascade, extended with what the cascade had already unloaded. */
+function partialCascadeError(err: unknown, sessionId: string, scriptId: string, failedScriptId: string, cascaded: CascadedScript[]): FridaMcpError {
+  const error = wrapFridaError(err);
+  const fritapCaptures = takeFinalFritapStats(sessionId, cascaded.map((c) => c.script_id));
+  const alreadyUnloaded = cascaded.length > 0 ? cascaded.map((c) => c.script_id).join(', ') : 'none';
+  error.message = `Cascade stopped at script "${failedScriptId}": ${error.message} Already unloaded: ${alreadyUnloaded}.`;
+  error.context = { ...error.context, session_id: sessionId, script_id: scriptId, failed_script_id: failedScriptId };
+  return error.withPartialObservation({
+    cascaded_scripts: cascaded,
+    ...(fritapCaptures.length > 0 ? { fritap_captures: fritapCaptures } : {}),
+  });
+}
+
+/** The `limitations` a result carries when a cascade also unloaded newer scripts. */
+export function cascadeLimitations(cascaded: CascadedScript[]): { limitations?: string[] } {
+  if (cascaded.length === 0) return {};
+  return { limitations: [`cascade=true also unloaded ${cascaded.length} newer Java-bridge script(s) (see cascaded_scripts) so the Java bridge teardown stays newest-first; re-create them if still needed.`] };
 }
 
 /** Unload one script (stopping a friTap capture gracefully) and drop everything it owned from the server state. */
@@ -246,14 +348,14 @@ async function unloadAndForgetScript(state: ReturnType<typeof getState>, session
 }
 
 /** Refuse an out-of-order Java-bridge unload; the caller decides between cascade and manual LIFO. */
-function unloadOrderUnsafeError(sessionId: string, scriptEntry: ScriptEntry, newer: ScriptEntry[]): FridaMcpError {
+function unloadOrderUnsafeError(sessionId: string, scriptEntry: ScriptEntry, newer: ScriptEntry[], cascadeRetry: OrderedUnloadOptions['cascadeRetry']): FridaMcpError {
   const newerScripts = newer.map((entry) => ({ script_id: entry.id, name: entry.name ?? null }));
   return new FridaMcpError(
     'UNLOAD_ORDER_UNSAFE',
     `Script "${scriptEntry.id}" uses the Java bridge and ${newer.length} newer Java-bridge script(s) are still loaded in session "${sessionId}". ` +
       'Java hooks must be unloaded newest-first; unloading this one first can crash the app (SIGBUS). Nothing was unloaded.',
     [
-      { tool: 'unload_script', args: { session_id: sessionId, script_id: scriptEntry.id, cascade: true }, reason: 'Unload the newer Java-bridge scripts first, then this one' },
+      { ...cascadeRetry, reason: 'Unload the newer Java-bridge scripts first, then this one' },
       { tool: 'unload_script', args: { session_id: sessionId, script_id: newer[0].id }, reason: 'Unload the newest script yourself, then retry' },
       { tool: 'stop_instrumentation', args: { session_id: sessionId }, reason: 'Tear down the whole session (always newest-first)' },
     ],

@@ -11,9 +11,12 @@ import {
 } from './resolver.js';
 import { DeviceNotFoundError, FridaMcpError } from '../helpers/errors.js';
 import { log } from '../helpers/logger.js';
+import { withTimeout } from '../helpers/with-timeout.js';
+import { isDeviceLost } from './lost.js';
 import { getState } from '../state.js';
 
 const DEVICE_LOOKUP_TIMEOUT_MS = 5000;
+const SYSTEM_PARAMETERS_TIMEOUT_MS = 20_000;
 
 export class DeviceManager {
   private fridaManager: frida.DeviceManager;
@@ -26,9 +29,18 @@ export class DeviceManager {
   }
 
   async resolve(options?: ResolveOptions): Promise<frida.Device> {
+    const lostSelection = selectsNothing(options) ? lostSelectedDeviceId() : null;
+    if (lostSelection) return this.reselect(lostSelection);
     const device = await resolveDevice(this.fridaManager, withLoadedCertificate(options));
     this.assertAllowed(device.id);
     return this.remember(device);
+  }
+
+  /** The selected device was lost: use its new Device object, never whichever device comes first. */
+  private async reselect(deviceId: string): Promise<frida.Device> {
+    const device = await this.getDevice(deviceId);
+    getState().selectedDevice = device;
+    return device;
   }
 
   /**
@@ -83,7 +95,8 @@ export class DeviceManager {
         infos.push(deviceToInfo(device));
         continue;
       }
-      this.deviceCache.set(device.id, device);
+      // Listing neither watches a device nor replaces a live one that already is.
+      if (!this.liveCachedDevice(device.id)) this.deviceCache.set(device.id, device);
       infos.push(deviceToInfo(device));
     }
 
@@ -92,28 +105,38 @@ export class DeviceManager {
 
   async getDeviceInfo(deviceId: string): Promise<DeviceInfo> {
     const device = await this.getDevice(deviceId);
-    return await deviceToDetailedInfo(device);
+    return await deviceToDetailedInfo(device, this.config.remotePlatform);
   }
 
   async getDevice(deviceId: string): Promise<frida.Device> {
     this.assertAllowed(deviceId);
+    return this.remember(this.liveCachedDevice(deviceId) ?? await this.lookupDevice(deviceId));
+  }
+
+  /** The cached Device for this id; one that was lost is dropped, so the caller looks it up afresh. */
+  private liveCachedDevice(deviceId: string): frida.Device | undefined {
     const cached = this.deviceCache.get(deviceId);
-    if (cached) return cached;
-    return this.remember(await this.lookupDevice(deviceId));
+    if (!cached || !isDeviceLost(cached)) return cached;
+    this.deviceCache.delete(deviceId);
+    return undefined;
   }
 
   async detectPlatform(device: frida.Device): Promise<'android' | 'ios' | 'linux' | 'macos' | 'windows' | 'unknown'> {
-    const cached = platformCache.get(device.id);
+    // A remote address can be reused by another host behind the same Device object: always ask it.
+    const cached = device.type === 'remote' ? undefined : platformCache.get(device);
     if (cached) return cached;
     let platform: 'android' | 'ios' | 'linux' | 'macos' | 'windows' | 'unknown' = 'unknown';
     try {
-      const params = await device.querySystemParameters();
+      const params = await withTimeout(device.querySystemParameters(), SYSTEM_PARAMETERS_TIMEOUT_MS, 'querySystemParameters');
       platform = platformFromSystemParameters(params);
     } catch {
       log('debug', 'Could not detect platform from system parameters');
     }
+    if (platform === 'unknown' && device.type === 'remote' && this.config.remotePlatform) {
+      platform = this.config.remotePlatform;
+    }
     if (platform !== 'unknown') {
-      platformCache.set(device.id, platform);
+      platformCache.set(device, platform);
       try { getState().setDevicePlatform(device.id, platform); } catch { /* state not initialised */ }
     }
     return platform;
@@ -158,7 +181,22 @@ function withLoadedCertificate<T extends { certificate?: string }>(options: T | 
   return { ...options, certificate: loadRemoteCertificate(options.certificate) };
 }
 
-const platformCache = new Map<string, 'android' | 'ios' | 'linux' | 'macos' | 'windows'>();
+/** Keyed by Device object, not id: a replugged or reused id is a new object and is queried again. */
+const platformCache = new WeakMap<frida.Device, 'android' | 'ios' | 'linux' | 'macos' | 'windows'>();
+
+function selectsNothing(options: ResolveOptions | undefined): boolean {
+  return !options?.deviceId && !options?.type;
+}
+
+/** Id of the selected device when it was lost since it was selected, otherwise null. */
+function lostSelectedDeviceId(): string | null {
+  try {
+    const state = getState();
+    return state.selectedDevice ? null : state.selectedDeviceId;
+  } catch {
+    return null; // state not initialised
+  }
+}
 
 /**
  * Frida reports Android as `platform: "linux"` with `os.id: "android"`, and iOS as

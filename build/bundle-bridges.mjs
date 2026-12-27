@@ -45,6 +45,7 @@ async function loadJavaBridgePatch() {
 const javaBridgePatch = await loadJavaBridgePatch();
 
 const JAVA_BRIDGE_INDEX = /node_modules[\\/]frida-java-bridge[\\/]index\.js$/;
+const JAVA_BRIDGE_ANDROID = /node_modules[\\/]frida-java-bridge[\\/]lib[\\/]android\.js$/;
 
 /** Warn (do not fail) when upstream no longer has the VM.dispose call the workaround comments out. */
 function warnJavaBridgePatchMissing(file) {
@@ -72,6 +73,18 @@ function javaBridgeThreadDetachPatch() {
   };
 }
 
+/** Rollup transform: safe class-init probe for frida-java-bridge 7.1.0; other versions have no probe (no warning). */
+function javaBridgeClassInitProbePatch() {
+  return {
+    name: 'frida-java-bridge-class-init-probe',
+    transform(code, id) {
+      if (!JAVA_BRIDGE_ANDROID.test(id)) return null;
+      const result = javaBridgePatch.replaceClassInitProbe(code);
+      return result.status === 'patched' ? { code: result.source, map: null } : null;
+    },
+  };
+}
+
 function packageVersion(pkg) {
   return require(`${pkg}/package.json`).version;
 }
@@ -92,6 +105,7 @@ async function bundle(bridge) {
         },
       },
       javaBridgeThreadDetachPatch(),
+      javaBridgeClassInitProbePatch(),
       polyfills(),
       nodeResolve(),
       commonjs(),

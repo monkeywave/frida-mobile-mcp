@@ -45,7 +45,8 @@ the anti-Frida (RASP) playbook.
 - `get_messages` paginates with `since` (message index) and `limit`; filter
   with `script_id`. Hook invocations are capped at 1000 per hook and the
   session buffer at `maxMessageBuffer` (default 1000).
-- `stop_instrumentation` by `session_id`, by `target`, or `all: true`. Skips
+- `stop_instrumentation` by `session_id`, by `target` (add `device` when it runs
+  on several devices), or `all: true`. Skips
   eternalized scripts; it, `unload_script` and `detach_session` return
   `fritap_captures[]` (final friTap stats incl. `per_library`).
 - `get_messages` cursor (`last_index` / `next_offset`) points after the last
@@ -55,6 +56,7 @@ the anti-Frida (RASP) playbook.
   `detach_session`, session expiry, shutdown) does this. `unload_script` on an
   older Java-bridge script fails with `UNLOAD_ORDER_UNSAFE` (lists the newer
   scripts); pass `cascade: true` to unload them first (`cascaded_scripts`).
+  `unhook_function` follows the same rule and takes the same `cascade`.
 - `read_memory` / `write_memory` on unmapped or `0x0` addresses return
   `INVALID_ADDRESS`.
 - Use `response_format: "json"` on any tool when you need the untruncated
@@ -71,11 +73,26 @@ the anti-Frida (RASP) playbook.
 ARM libraries run under native-bridge translation (Houdini/libndk). Use
 `realm: 'emulated'` to hook those ARM libraries; the session records the realm
 and the result echoes it. Requires Frida >= 17.26 on the device (matching
-frida-server; node bundles 17.26.2, so run frida-server 17.26.x).
+frida-server; node bundles 17.32.3, so run frida-server 17.32.x, not 17.32.0).
 `spawn_process` kills the spawned process if the attach fails.
 When a tool targets an app that is not running, it is spawned and resumed
 *before* the attach (Android kills apps not resumed within ~10 s of a spawn).
 Explicit spawn-suspended paths keep spawn -> attach -> load -> resume.
+
+### Non-rooted Android (no frida-server, attach needs Frida >= 17.27)
+
+`get_device_info` shows `access: "jailed"` when no compatible frida-server is
+reachable. Attach and spawn still work for **debuggable** apps: Frida injects a
+frida-gadget over adb/JDWP. Check `debuggable` with `get_app_info` first.
+
+- `GADGET_MISSING`: the user must download the gadget (`gadgetAssetUrl` from
+  `frida_server_status`) and save it at the path in the error, by default
+  `~/.cache/frida/gadget-android-arm64.so` (same name for every ABI).
+- `APP_NOT_DEBUGGABLE`: use a debug build or a rooted device with frida-server.
+- `FRIDA_SERVER_NOT_RUNNING`: the operation needs frida-server (`kill_process`,
+  spawn gating, `inject_library`).
+- Prefer attach over spawn; spawn leaves `am set-debug-app` set (undo with
+  `adb shell am clear-debug-app`).
 
 ### trace_coverage engines
 
@@ -141,7 +158,11 @@ answer to that class is frida-gadget embedded in a repackaged app (layer 3).
    on-device with **no listening port at all**; `gadget --interaction listen
    --port 1337 --on-load wait` blocks the app at launch until a client attaches
    (`FRIDA_MCP_REMOTE=127.0.0.1:1337`). This is the fix for the `.init_array`
-   limitation above.
+   limitation above. `gadget --interaction connect` (with `--address`,
+   `--token-file`, `--certificate-file`) makes the app connect out to a Frida
+   Portal; a Portal cannot spawn apps and needs `FRIDA_MCP_REMOTE_PLATFORM`.
+   On iOS, `--code-signing required` runs on jailed devices without a debugger
+   but disables `Interceptor`, so native hooks do not work there.
 
 4. **Hide the tracer at the OS level (device-side, out of band).** Use
    **Magisk DenyList + Shamiko** (or Zygisk) to hide root/Magisk from the
@@ -245,7 +266,8 @@ Registered tools: `get_status`, `frida_help`, `explore_app`,
 `get_device_info`, `list_processes`, `list_applications`,
 `get_frontmost_application`, `spawn_process`, `attach_process`,
 `resume_process`, `kill_process`, `detach_session`, `list_sessions`,
-`capture_tls` (friTap) and `analyze_native_function` (native function analysis
+`capture_tls` (friTap), `find_tls_process` (which process of an Android app
+holds the TLS connections) and `analyze_native_function` (native function analysis
 that returns `module+0xoffset` addresses). Class and load inspection:
 `describe_class` (overloads and hook-ready signatures), `trigger_and_wait`,
 `watch_loads`. Script lifecycle: `unload_script` (drop one script, keep the

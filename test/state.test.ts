@@ -473,6 +473,38 @@ describe('ServerState', () => {
       });
     });
 
+    it('watches a replugged device again and forgets the lost one', () => {
+      let lost = false;
+      const old = { ...makeDevice('dev1'), isLost: () => lost, lost: { connect: vi.fn() } };
+      state.watchDeviceCrashes(old);
+      state.selectedDevice = old;
+      state.setDevicePlatform('dev1', 'android');
+
+      lost = true;
+      old.lost.connect.mock.calls[0][0]();
+      expect(state.selectedDevice).toBeNull();
+      expect(state.selectedDeviceId).toBe('dev1');
+      expect(state.devicePlatforms.has('dev1')).toBe(false);
+
+      const replugged = makeDevice('dev1');
+      state.watchDeviceCrashes(replugged);
+      expect(replugged.processCrashed.connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('a late lost signal of the old device leaves its replacement watched', () => {
+      const old = { ...makeDevice('dev1'), isLost: () => true, lost: { connect: vi.fn() } };
+      const replugged = makeDevice('dev1');
+      state.watchDeviceCrashes(old);
+      state.watchDeviceCrashes(replugged);
+      state.selectedDevice = replugged;
+
+      old.lost.connect.mock.calls[0][0]();
+      state.watchDeviceCrashes(replugged);
+
+      expect(replugged.processCrashed.connect).toHaveBeenCalledTimes(1);
+      expect(state.selectedDevice).toBe(replugged);
+    });
+
     it('allows re-subscribing when connect throws', () => {
       const device = makeDevice('dev1');
       device.processCrashed.connect.mockImplementationOnce(() => {

@@ -122,6 +122,48 @@ describe('loadConfig', () => {
       expect(config.remoteCertificate).toBe('/cli.pem');
     });
 
+    it('FRIDA_MCP_REMOTE_PLATFORM (any case) sets the remote platform', async () => {
+      setEnv('FRIDA_MCP_REMOTE_PLATFORM', ' iOS ');
+      expect((await freshLoadConfig()).remotePlatform).toBe('ios');
+    });
+
+    it('an unknown FRIDA_MCP_REMOTE_PLATFORM warns and is ignored', async () => {
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+      setEnv('FRIDA_MCP_REMOTE_PLATFORM', 'symbian');
+      expect((await freshLoadConfig()).remotePlatform).toBeUndefined();
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('FRIDA_MCP_REMOTE_PLATFORM'))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it('FRIDA_MCP_ALLOWED_HOSTS is split on commas, trimmed and lower-cased', async () => {
+      expect((await freshLoadConfig()).allowedHosts).toEqual([]);
+      setEnv('FRIDA_MCP_ALLOWED_HOSTS', ' MCP.Example.com , ,proxy.example.com:8443,');
+      expect((await freshLoadConfig()).allowedHosts).toEqual(['mcp.example.com', 'proxy.example.com:8443']);
+    });
+
+    it('a blank FRIDA_MCP_ALLOWED_HOSTS keeps the CLI override', async () => {
+      setEnv('FRIDA_MCP_ALLOWED_HOSTS', ' ');
+      expect((await freshLoadConfig({ allowedHosts: ['cli.example.com'] })).allowedHosts).toEqual(['cli.example.com']);
+    });
+
+    it('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES sets the HTTP idle timeout, 0 included', async () => {
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(60);
+      setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', ' 15 ');
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(15);
+      setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', '0');
+      expect((await freshLoadConfig()).httpSessionTimeoutMinutes).toBe(0);
+    });
+
+    it('a blank or invalid FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES keeps the CLI override', async () => {
+      const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (const value of [' ', '-1', 'soon']) {
+        setEnv('FRIDA_MCP_HTTP_SESSION_TIMEOUT_MINUTES', value);
+        expect((await freshLoadConfig({ httpSessionTimeoutMinutes: 5 })).httpSessionTimeoutMinutes).toBe(5);
+      }
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('HTTP_SESSION_TIMEOUT'))).toHaveLength(2);
+      warn.mockRestore();
+    });
+
     it('defaults to the full tool profile with no exclusions', async () => {
       const config = await freshLoadConfig();
       expect(config.toolProfile).toBe('full');

@@ -2,9 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  CLASS_INIT_PROBE_MARKER,
   JAVA_BRIDGE_PATCH_MARKER,
   isJavaBridgeThreadDetachSkipped,
   patchJavaBridgeInCompiledBundle,
+  replaceClassInitProbe,
   skipJavaBridgeThreadDetach,
 } from '../../src/agent/java-bridge-patch.js';
 
@@ -104,5 +106,77 @@ describe('patchJavaBridgeInCompiledBundle', () => {
     const result = patchJavaBridgeInCompiledBundle(readFileSync(realAgent!, 'utf8'));
     expect(result.status).toBe('patched');
     expect(result.source).toMatch(/\/\* VM\w*\.dispose\(vm\d*\); \*\//);
+  });
+});
+
+/** The probe in lib/android.js of frida-java-bridge 7.1.0. */
+const UPSTREAM_PROBE = [
+  'export function ensureClassInitialized (env, classRef) {',
+  "  env.getFieldId(classRef, 'x', 'Z');",
+  '  env.exceptionClear();',
+  '}',
+].join('\n');
+/** The same code as bundled in friTap v2.7.2. */
+const ESBUILD_PROBE = UPSTREAM_PROBE.replaceAll("'", '"');
+
+describe('replaceClassInitProbe', () => {
+  it.each([
+    ['npm source', UPSTREAM_PROBE, 'env.getMethodId(classRef, "hashCode", "()I");'],
+    ['esbuild bundle', ESBUILD_PROBE, 'env.getMethodId(classRef, "hashCode", "()I");'],
+    ['renamed identifiers', 'env2.getFieldId(ref$1, "x", "Z");\nenv2.exceptionClear();', 'env2.getMethodId(ref$1, "hashCode", "()I");'],
+    ['minified', 'a.getFieldId(b,`x`,`Z`),a.exceptionClear()', 'a.getMethodId(b, "hashCode", "()I"),a.exceptionClear()'],
+  ])('rewrites the probe: %s', (_label, source, expected) => {
+    const result = replaceClassInitProbe(source);
+    expect(result).toMatchObject({ patched: true, status: 'patched' });
+    expect(result.source).toContain(`${CLASS_INIT_PROBE_MARKER} ${expected}`);
+    expect(result.source).toContain('.exceptionClear()');
+    expect(result.source).not.toContain('getFieldId');
+  });
+
+  it('is idempotent', () => {
+    const once = replaceClassInitProbe(ESBUILD_PROBE).source;
+    expect(replaceClassInitProbe(once)).toEqual({ source: once, patched: true, status: 'already-patched' });
+  });
+
+  it.each([
+    ['another field', 'env.getFieldId(clazzRef, "name", "Ljava/lang/String;"); env.exceptionClear();'],
+    ['a real boolean field x, no exceptionClear', 'const id = env.getFieldId(classRef, "x", "Z"); use(id);'],
+    ['exceptionClear on another object', 'env.getFieldId(classRef, "x", "Z"); other.exceptionClear();'],
+    ['mismatched quotes', 'env.getFieldId(classRef, "x\', "Z"); env.exceptionClear();'],
+    ['the 7.0.13 form', 'env.getClassName(classRef);'],
+  ])('leaves %s alone', (_label, source) => {
+    expect(replaceClassInitProbe(source)).toEqual({ source, patched: false, status: 'pattern-not-found' });
+  });
+});
+
+describe('patchJavaBridgeInCompiledBundle with both patches', () => {
+  it('v2.7.2 shape: applies both and keeps the header size right', () => {
+    const module = `// ünïcode\n${ESBUILD_PROBE}\n${ESBUILD_DISPOSE}`;
+    const result = patchJavaBridgeInCompiledBundle(compiledBundle([['/agent/fritap_agent.js', module]]));
+    expect(result).toMatchObject({ patched: true, status: 'patched', classInitProbe: 'patched' });
+    const expected = skipJavaBridgeThreadDetach(replaceClassInitProbe(module).source).source;
+    expect(result.source).toBe(compiledBundle([['/agent/fritap_agent.js', expected]]));
+    expect(patchJavaBridgeInCompiledBundle(result.source)).toEqual({
+      source: result.source, patched: true, status: 'already-patched', classInitProbe: 'already-patched',
+    });
+  });
+
+  it('v2.6.5 shape: only the dispose patch, no probe status', () => {
+    const result = patchJavaBridgeInCompiledBundle(compiledBundle([['/x.js', ESBUILD_DISPOSE]]));
+    expect(result.status).toBe('patched');
+    expect(result).not.toHaveProperty('classInitProbe');
+  });
+
+  it('still reports a failed dispose patch when the probe was replaced', () => {
+    const result = patchJavaBridgeInCompiledBundle(compiledBundle([['/x.js', ESBUILD_PROBE]]));
+    expect(result).toMatchObject({ patched: false, status: 'pattern-not-found', classInitProbe: 'patched' });
+    expect(result.source).toBe(compiledBundle([['/x.js', replaceClassInitProbe(ESBUILD_PROBE).source]]));
+  });
+
+  it('applies the probe patch when the dispose site was already patched', () => {
+    const dispose = skipJavaBridgeThreadDetach(ESBUILD_DISPOSE).source;
+    const result = patchJavaBridgeInCompiledBundle(compiledBundle([['/x.js', `${ESBUILD_PROBE}\n${dispose}`]]));
+    expect(result).toMatchObject({ status: 'already-patched', classInitProbe: 'patched' });
+    expect(result.source).toContain(CLASS_INIT_PROBE_MARKER);
   });
 });

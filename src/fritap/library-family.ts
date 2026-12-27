@@ -1,12 +1,13 @@
 /**
  * TLS library attribution of a friTap plaintext record.
  *
- * friTap v2.6.5 sets `library` on datalog payloads only for QUIC records; the SSL_read/SSL_write
- * hooks (OpenSSL/BoringSSL via Conscrypt, NSS, GnuTLS, ...) send just the hooked `function`
- * label. The hooked module is not part of the message, so the library family is derived from
- * that label instead (every family uses its own API names). Exact module names are not guessed
- * from library_detected: several modules of one family are usually loaded (e.g. Conscrypt's
- * libssl.so next to Cronet's stable_cronet_libssl.so), so a guess could misattribute records.
+ * friTap v2.7.x stamps the hooked module as `library` on most records, and that name always wins.
+ * v2.6.5 (the default agent) does so only for QUIC records; its SSL_read/SSL_write hooks
+ * (OpenSSL/BoringSSL via Conscrypt, NSS, GnuTLS, ...) send just the hooked `function` label.
+ * Without a module in the message, the library family is derived from that label instead (every
+ * family uses its own API names). Exact module names are not guessed from library_detected: several
+ * modules of one family are usually loaded (e.g. Conscrypt's libssl.so next to Cronet's
+ * stable_cronet_libssl.so), so a guess could misattribute records.
  */
 import { baseFunctionLabel, memoiseByLabel } from './direction.js';
 
@@ -47,6 +48,33 @@ function classifyLibraryFamily(functionName: string): string | null {
   if (Object.prototype.hasOwnProperty.call(FAMILY_BY_FUNCTION, base)) return FAMILY_BY_FUNCTION[base];
   const rule = FAMILY_BY_PREFIX.find(([prefix]) => base.startsWith(prefix));
   return rule ? rule[1] : null;
+}
+
+/**
+ * Library family per TLS module file name, in the same vocabulary as the function labels above.
+ * First match wins (NSS ships `libssl3.so`, OpenSSL `libssl.so.3`). Embedded stacks (Cronet,
+ * WebView/Chromium, Flutter) carry BoringSSL.
+ */
+const FAMILY_BY_MODULE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^lib(?:nss3|ssl3)\.so$/, 'nss'],
+  [/^(?:stable_cronet_)?libssl(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^lib(?:boringssl|ttboringssl|javacrypto|conscrypt)(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^lib(?:[a-z]*cronet|httpengine|monochrome|chrome|flutter)(?![a-z0-9])/, 'openssl/boringssl'],
+  [/^libwebviewchromium\.so$/, 'openssl/boringssl'], // not its _loader / _plat_support helpers
+  [/^libgnutls/, 'gnutls'],
+  [/^libwolfssl/, 'wolfssl'],
+  [/^libmbedtls/, 'mbedtls'],
+  [/^libs2n(?![a-z0-9])/, 's2n'],
+  [/^libmatrixssl/, 'matrixssl'],
+  [/^libquiche/, 'quiche'],
+  [/^libmsquic/, 'msquic'],
+  [/^libneqo/, 'neqo'],
+];
+
+/** Library family of a TLS module file name (e.g. `libssl.so`); null for any other module. */
+export function libraryFamilyFromModule(moduleName: string): string | null {
+  const name = moduleName.toLowerCase();
+  return FAMILY_BY_MODULE.find(([pattern]) => pattern.test(name))?.[1] ?? null;
 }
 
 /** Where a record's library label came from. */

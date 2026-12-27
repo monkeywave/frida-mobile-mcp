@@ -252,9 +252,28 @@ Session stats include `per_library` counters. Compatible with friTap agent ABI 2
 - Plaintext records are buffered into session messages. Read them with
   `get_messages({ session_id })`; each has type `fritap_datalog` with a hex
   dump and a UTF-8 preview, capped per record and by `maxMessageBuffer`.
+  `client_random` (joins a record to its key log line) and `stream_id` (QUIC)
+  are included when the agent sends them (more often with friTap 2.7+).
+- Records without socket addresses get a stable synthetic `src`/`dst` per
+  connection (client `198.18.x.x`, server `198.19.x.x:443`, derived from
+  `client_random`, else `ssl_session_id`) and `endpoints_synthetic: true`. The
+  pcap uses the same pair. Never treat these as real peers.
+- `fritap_request_context` (friTap 2.7+, Android, needs `attribute_sdk` and
+  `full_capture`): one Cronet/HttpEngine/WebView request event with `event`,
+  `req_id`, `url`, `method`, `frames`, `status`, ... It has no connection id;
+  match it to records by URL and time.
+- OHTTP plaintext arrives as `fritap_event` with `contentType:
+  "ohttp_plaintext"`, `direction`, `source` and the same `length`, `hex`,
+  `utf8_preview` and `truncated` fields as a `fritap_datalog` record.
 - Full pcap writing with proper TCP/IP framing needs the friTap Python CLI:
   `fritap -m -p out.pcap -k keys.log -s com.example.app`. The MCP tool writes
   only a best-effort pcap of decrypted records and only when `pcap_path` is set.
+
+When a capture stays empty on Android, another process of the app may do the
+TLS. `find_tls_process({ target: "com.example.app" })` ranks the app's processes
+by open port-443 connections and loaded TLS libraries (root, read-only, attaches
+to nothing); pass the PID it finds to `capture_tls` with `spawn: false`. A
+capture that ends without keys or records reports `no_tls_seen` and suggests it.
 
 Agent discovery order:
 
@@ -266,6 +285,10 @@ Agent discovery order:
    `https://raw.githubusercontent.com/fkie-cad/friTap/<tag>/friTap/fritap_agent.js`.
    The default tag is `v2.6.5` (agent ABI 2 and 3 are accepted); `FRITAP_VERSION` overrides it; the download
    happens only when `allow_download` is true.
+
+With the pip package (2), friTap's shipped `patterns/default_*.json` are sent to
+the agent as in friTap's own CLI, with your `patterns` merged on top. The other
+sources have no such files and send only your `patterns`.
 
 If none succeeds the tool returns `FRITAP_AGENT_UNAVAILABLE` (category
 `capability`) with the remediation `pip install friTap` or
@@ -353,7 +376,7 @@ the tool groups it needs.
 |----------|-------------------------------|-------|
 | `core`   | any Frida target (Linux, macOS, Windows, Android, iOS) | devices/processes/sessions (`list_devices`, `select_device`, `spawn_process`, `attach_process`, ...), modules (`enumerate_modules`, `enumerate_exports`, ...), memory (`read_memory`, `write_memory`, `scan_memory`, ...), native hooks (`hook_function`, `resolve_address`, `analyze_native_function`, ...), `hook_method` / `trace_method` / `trace_coverage` incl. native targets, scripts (`execute_script`, `save_script`, ...), evidence (`get_evidence`, `export_evidence_bundle`), `inject_library` |
 | `mobile` | Android / iOS only            | `get_app_info`, `run_prebuilt_script`, `drive_coverage`, `bypass_ssl_pinning`, `mobile_action`, `detect_app_technologies`, `search_recipes`, `frida_server_status`, `frida_server_install`, `frida_server_start`, `frida_server_stop`, `adb_shell`, `adb_logcat`, `adb_pull`, `adb_push`, `adb_forward` |
-| `fritap` | any target friTap supports    | `capture_tls` |
+| `fritap` | any target friTap supports    | `capture_tls`, `find_tls_process` (Android) |
 
 Borderline `core` tools: `describe_class` needs a Java or Objective-C
 runtime (Android, iOS, macOS); `explore_app` returns only the module list on
@@ -412,7 +435,7 @@ the host machine:
 ### 6.5 One frida native addon
 
 Depend on a `frida` range compatible with this package (`^17`, currently
-`^17.26.2`) so npm dedupes it to one copy. Mismatched versions install two
+`^17.32.3`) so npm dedupes it to one copy. Mismatched versions install two
 native addons with separate device managers and sessions, which the shared
 state cannot see across.
 

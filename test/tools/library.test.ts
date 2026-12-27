@@ -15,6 +15,7 @@ import { rateLimiter } from '../../src/helpers/rate-limiter.js';
 import { sha256Hex } from '../../src/helpers/sanitize.js';
 import {
   callJson,
+  countLocalCollections,
   makeMcpHarness,
   makeScriptingSetup,
   TEST_CONFIG,
@@ -185,6 +186,30 @@ describe('script library tools', () => {
       expect(parsed.result.source_sha256).toBe(sha256Hex(CLASSIC));
       const entry = getState().getSession(parsed.result.session_id)!.scripts.get(parsed.result.script_id)!;
       expect(entry.sourceSha256).toBe(sha256Hex(CLASSIC));
+    });
+
+    it('stops collecting inline messages after the result; the session buffer keeps receiving them', async () => {
+      allowCustomScripts();
+      await callJson(client, 'save_script', { name: 'chatty', source: CLASSIC });
+      const parsed = await callJson(client, 'run_saved_script', { name: 'chatty', target: TARGET });
+      const script = scripts.find((s) => s.name === 'saved:chatty')!;
+
+      const late = { late: true };
+      const collected = countLocalCollections(late, () => script.emit({ type: 'send', payload: late }));
+
+      expect(collected).toBe(0);
+      const entry = getState().getSession(parsed.result.session_id)!.scripts.get(parsed.result.script_id)!;
+      expect(entry.messages.map((m) => m.payload)).toEqual([{ hello: 'world' }, late]);
+    });
+
+    it('returns SESSION_NOT_FOUND for an unknown session_id, with or without a target', async () => {
+      allowCustomScripts();
+      await callJson(client, 'save_script', { name: 'runme', source: CLASSIC });
+      for (const target of [undefined, TARGET]) {
+        const parsed = await callJson(client, 'run_saved_script', { name: 'runme', session_id: 'gone', target });
+        expect(parsed.error.code).toBe('SESSION_NOT_FOUND');
+      }
+      expect(scripts).toHaveLength(0);
     });
   });
 

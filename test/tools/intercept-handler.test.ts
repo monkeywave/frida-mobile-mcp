@@ -8,6 +8,7 @@ vi.mock('../../src/agent/script-factory.js', () => ({ createAgentScript }));
 
 import { registerAdvancedInterceptTools } from '../../src/tools/advanced/intercept.js';
 import { initState, getState } from '../../src/state.js';
+import { recordJavaBridgeUsage } from '../../src/agent/script-traits.js';
 import {
   callJson,
   fakeScript,
@@ -170,6 +171,82 @@ describe('hook_function / unhook_function MCP tool handlers', () => {
       expect(target.unloadCalls).toBe(1);
       expect(state.hooks.has('hook-x')).toBe(false);
       expect(state.getSession(DEFAULT_SESSION_ID)?.scripts.has('script-x')).toBe(false);
+    });
+
+    /** Seed Java-bridge scripts in load order, each carrying a hook `hook-<id>`; returns the unload log. */
+    function seedJavaHooks(...ids: string[]): string[] {
+      const order: string[] = [];
+      const entries = ids.map((id) => {
+        const java = fakeScript();
+        const unload = java.unload;
+        java.unload = async () => { order.push(id); await unload(); };
+        recordJavaBridgeUsage(java, true);
+        return scriptEntry(id, java);
+      });
+      seedSession(getState(), entries);
+      ids.forEach((id) => seedHook(getState(), `hook-${id}`, id, DEFAULT_SESSION_ID));
+      return order;
+    }
+
+    it('refuses to unhook an older Java-bridge script while newer ones are loaded', async () => {
+      const order = seedJavaHooks('old', 'new');
+
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-old' });
+
+      expect(parsed.error.code).toBe('UNLOAD_ORDER_UNSAFE');
+      expect(parsed.error.context.newer_java_bridge_scripts).toEqual([{ script_id: 'new', name: 'hook:new' }]);
+      expect(parsed.error.recovery_actions[0]).toMatchObject({ tool: 'unhook_function', args: { hook_id: 'hook-old', cascade: true } });
+      expect(order).toEqual([]);
+      expect(Array.from(getState().hooks.keys())).toEqual(['hook-old', 'hook-new']);
+    });
+
+    it('cascade=true unloads the newer Java-bridge scripts newest-first and reports them', async () => {
+      const order = seedJavaHooks('old', 'mid', 'new');
+
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-old', cascade: true });
+
+      expect(parsed.error).toBeUndefined();
+      expect(order).toEqual(['new', 'mid', 'old']);
+      expect(parsed.result.cascaded_scripts.map((c: Json) => c.script_id)).toEqual(['new', 'mid']);
+      expect(parsed.limitations.join(' ')).toMatch(/cascade=true also unloaded 2/);
+      expect(getState().hooks.size).toBe(0);
+    });
+
+    it('a partial cascade failure lists the scripts already unloaded and keeps the requested hook', async () => {
+      const state = getState();
+      const failing = fakeScript({ failWith: 'transport timeout' });
+      const newer = fakeScript();
+      recordJavaBridgeUsage(failing as any, true);
+      recordJavaBridgeUsage(newer as any, true);
+      seedSession(state, [scriptEntry('old', failing), scriptEntry('new', newer)]);
+      seedHook(state, 'hook-old', 'old', DEFAULT_SESSION_ID);
+      seedHook(state, 'hook-new', 'new', DEFAULT_SESSION_ID);
+
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-old', cascade: true });
+
+      expect(parsed.error.message).toContain('transport timeout');
+      expect(parsed.error.context.failed_script_id).toBe('old');
+      expect(parsed.error.details.partial_observation.cascaded_scripts.map((c: Json) => c.script_id)).toEqual(['new']);
+      expect(Array.from(state.hooks.keys())).toEqual(['hook-old']);
+    });
+
+    it('reports a failed unload and keeps the hook so it can be retried', async () => {
+      const state = getState();
+      seedSession(state, [scriptEntry('script-x', fakeScript({ failWith: 'transport timeout' }))]);
+      seedHook(state, 'hook-x', 'script-x', DEFAULT_SESSION_ID);
+
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-x' });
+
+      expect(parsed.error.message).toContain('transport timeout');
+      expect(state.hooks.has('hook-x')).toBe(true);
+      expect(state.getSession(DEFAULT_SESSION_ID)?.scripts.has('script-x')).toBe(true);
+    });
+
+    it('still drops a hook whose session is already gone', async () => {
+      seedHook(getState(), 'hook-x', 'script-x', 'ended');
+      const parsed = await callJson(client, 'unhook_function', { hook_id: 'hook-x' });
+      expect(parsed.result.status).toBe('removed');
+      expect(getState().hooks.size).toBe(0);
     });
   });
 });

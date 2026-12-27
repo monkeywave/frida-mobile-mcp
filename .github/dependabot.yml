@@ -24,6 +24,11 @@ updates:
           - minor
           - patch
     ignore:
+      # 7.1.0 crashes apps on Android 16 QPR2/17 and after detach:
+      # frida-packages/frida-java-bridge#422 and #426. Remove once a fixed release exists, and
+      # update the exact pins in package.json and src/agent/compiler.ts together.
+      - dependency-name: frida-java-bridge
+        versions: ['7.1.0']
       # @types/node must track the oldest supported Node (engines.node), not the newest.
       - dependency-name: '@types/node'
         update-types:
