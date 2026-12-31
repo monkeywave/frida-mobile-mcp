@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.4](https://github.com/monkeywave/frida-mobile-mcp/compare/v0.7.3...v0.7.4) (2026-12-27)
+
+
+### Features
+
+* add find_tls_process to locate the process carrying TLS traffic ([364c952](https://github.com/monkeywave/frida-mobile-mcp/commit/364c952a3a4900111d7cb9881d2016a4b72c8311))
+* add Portal gadget mode, allowed hosts and remote platform override ([778e3f3](https://github.com/monkeywave/frida-mobile-mcp/commit/778e3f3ee1e90af4054ae74a9d1d6f8135d8e5a3))
+* Frida 17.32, friTap 2.7.2 and find_tls_process ([dbb3e2e](https://github.com/monkeywave/frida-mobile-mcp/commit/dbb3e2e49f6e127cd750eb498978be4642fe8123))
+* support debuggable apps on non-rooted Android ([85d05c1](https://github.com/monkeywave/frida-mobile-mcp/commit/85d05c13dfb4c0f973953170c9bc8f04cc942837))
+* support the friTap 2.7.2 agent in capture_tls ([171ba79](https://github.com/monkeywave/frida-mobile-mcp/commit/171ba798a8796728eb662d4a7c69493ff8ed2661))
+
+
+### Bug Fixes
+
+* **deps:** update cross-spawn to 7.1.2 ([956277a](https://github.com/monkeywave/frida-mobile-mcp/commit/956277aadaa660c6d0c453359bba0c1ee2b40e59))
+* harden session, device and HTTP session lifecycle ([49c3b01](https://github.com/monkeywave/frida-mobile-mcp/commit/49c3b01ac892917c8f06ed57afd58ca18f2b0776))
+* respect device, unload order and allowlist across tools ([4631e8d](https://github.com/monkeywave/frida-mobile-mcp/commit/4631e8d7442e828cde38d5421de8f1c06d77b04d))
+* update frida to 17.32.3 and correct frida-server downloads ([ba204ac](https://github.com/monkeywave/frida-mobile-mcp/commit/ba204ac9ea35662723b95bf7161d369158849b0f))
+
 ## [0.7.3](https://github.com/monkeywave/frida-mobile-mcp/compare/v0.7.2...v0.7.3) (2026-11-12)
 
 
